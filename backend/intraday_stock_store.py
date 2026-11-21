@@ -37,6 +37,10 @@ def evaluate(root=ROOT, now=None):
     if not source.exists():
         return base
     raw = json.loads(source.read_text())
+    mapping = json.loads((root/'universe.json').read_text())
+    if mapping.get('universe_filter') != 'NSE_FNO_ONLY' or mapping['as_of'] != str(now.date()):
+        raise ValueError('Fresh F&O-only mapping required')
+    raw['stocks'] = {s: p for s, p in raw['stocks'].items() if s in mapping['stocks']}
     if raw.get("source") != "INDstocks" or not raw.get("universe_as_of"):
         raise ValueError("Verified INDstocks source and universe date required")
     if pd.Timestamp(raw["universe_as_of"]).date() != now.date():

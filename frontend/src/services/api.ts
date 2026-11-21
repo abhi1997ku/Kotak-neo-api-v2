@@ -16,7 +16,7 @@ export interface Position {
   symbol: string;
   /** Net quantity in lots for some F&O rows; see order_quantity for contract units. */
   qty: number;
-  /** Kotak order quantity in contract/share units, used for realized-size calculations. */
+  /** Signed net contract/share units: negative for shorts, positive for longs. */
   order_quantity?: number;
   avg_price: number;
   current_price: number;

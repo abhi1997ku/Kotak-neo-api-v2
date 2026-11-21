@@ -23,9 +23,11 @@ def write(path, payload):
 
 def refresh_mapping(now):
     path = ROOT/'universe.json'
-    if path.exists() and json.loads(path.read_text())['as_of'] == str(now.date()):
-        return
-    for source in ('equity', 'index'):
+    if path.exists():
+        saved = json.loads(path.read_text())
+        if saved['as_of'] == str(now.date()) and saved.get('universe_filter') == 'NSE_FNO_ONLY':
+            return
+    for source in ('equity', 'index', 'fno'):
         response = requests.get('https://api.indstocks.com/market/instruments', params={'source': source},
                                 headers={'Authorization': client.token()}, timeout=(5, 20), allow_redirects=False)
         if response.status_code != 200:
@@ -37,12 +39,24 @@ def refresh_mapping(now):
     build()
 
 
-def update_frames(mapping, symbols, frames, now):
-    codes = {mapping['benchmark']: '__benchmark__', **{mapping['stocks'][s]: s for s in symbols}}
+def update_frames(mapping, symbols, frames, now, persist=True):
+    cash_codes = dict(mapping['stocks'])
+    # An existing position must still be managed after eligibility changes.
+    if any(s not in cash_codes for s in symbols):
+        master = json.loads((ROOT/'equity_master.json').read_text())
+        for symbol in symbols:
+            if symbol not in cash_codes:
+                matches = [r for r in master if r.get('EXCH') == 'NSE' and r.get('SERIES') == 'EQ' and r.get('TRADING_SYMBOL') == symbol]
+                if len(matches) != 1:
+                    raise ValueError('Cannot resolve existing position')
+                cash_codes[symbol] = 'NSE_'+matches[0]['SECURITY_ID']
+    codes = {mapping['benchmark']: '__benchmark__', **{cash_codes[s]: s for s in symbols}}
     start = now.normalize()+pd.Timedelta(hours=9, minutes=15)
     for offset in range(0, len(codes), 5):
         batch = list(codes)[offset:offset+5]
-        response = client.history(batch, int(start.timestamp()*1000), int(now.timestamp()*1000))
+        starts = [max(start, frames[codes[c]].index[-1]-pd.Timedelta(minutes=2))
+                  if codes[c] in frames and len(frames[codes[c]]) else start for c in batch]
+        response = client.history(batch, int(min(starts).timestamp()*1000), int(now.timestamp()*1000))
         for code in batch:
             symbol = codes[code]
             candles = response['data'].get(code, {}).get('candles', [])
@@ -56,6 +70,8 @@ def update_frames(mapping, symbols, frames, now):
                     old, _ = completed_bars(json.loads(path.read_text()), now)
             merged = pd.concat([old, current]) if old is not None else current
             frames[symbol] = merged[~merged.index.duplicated(keep='last')].sort_index()
+            if not persist:
+                continue
             saved = frames[symbol]
             export = saved[['Open','High','Low','Close','Volume']].rename(columns=dict(Open='o',High='h',Low='l',Close='c',Volume='v')).copy()
             export['ts'] = saved.index.as_unit('s').asi8
@@ -70,22 +86,36 @@ def cycle(frames, account):
     refresh_mapping(now)
     mapping = json.loads((ROOT/'universe.json').read_text())
     dashboard()
+    # Warm disk history and current-session candles ahead of the fixed deadline.
+    for slot in ('09:45', '11:00'):
+        cutoff = pd.Timestamp(str(now.date())+' '+slot, tz='Asia/Kolkata')
+        key = '_warmed_'+cutoff.isoformat()
+        if cutoff-pd.Timedelta(minutes=10) <= now < cutoff and key not in frames:
+            write(ROOT/'worker_status.json', dict(state='PREPARING', checked_at=now.isoformat(), slot=slot))
+            update_frames(mapping, list(mapping['stocks']), frames, now)
+            frames[key] = True
+            now = pd.Timestamp.now(tz='Asia/Kolkata')
     with sqlite3.connect(ROOT/'journal.sqlite') as db:
         snapshots = [json.loads(r[0]) for r in db.execute('SELECT payload FROM snapshots WHERE day=? ORDER BY slot', (str(now.date()),))]
         for slot in ('09:45', '11:00'):
             cutoff = pd.Timestamp(str(now.date())+' '+slot, tz='Asia/Kolkata')
             if cutoff > now or any(s['slot'] == slot for s in snapshots):
                 continue
-            update_frames(mapping, list(mapping['stocks']), frames, now)
+            started = time.monotonic()
+            update_frames(mapping, list(mapping['stocks']), frames, now, persist=False)
             rows, excluded = rank({s: frames[s] for s in mapping['stocks']}, frames['__benchmark__'], cutoff)
             observed = pd.Timestamp.now(tz='Asia/Kolkata')
             snapshot = dict(day=str(now.date()), slot=slot, rows=rows, excluded=excluded,
+                            processing_seconds=round(time.monotonic()-started, 3),
                             observed_at=observed.isoformat(), historical_reconstruction=observed-cutoff > pd.Timedelta(minutes=2),
                             universe_count=len(mapping['stocks']), status='WATCH' if rows else 'NO TRADE')
             db.execute('INSERT OR IGNORE INTO snapshots VALUES (?,?,?)', (str(now.date()), slot, json.dumps(snapshot)))
             snapshots.append(snapshot)
     eligible = [s for s in snapshots if not s['historical_reconstruction']]
-    chosen = eligible[-1]['rows'] if eligible else []
+    chosen = [r for r in eligible[-1]['rows'] if r['symbol'] in mapping['stocks']] if eligible else []
+    for order in account['orders']:
+        if order['status'] == 'QUEUED' and order['symbol'] not in mapping['stocks']:
+            order.update(status='SKIPPED', reason='NO_LONGER_FNO_ELIGIBLE')
     active = {t['symbol'] for t in account['trades'] if t['status'] == 'OPEN'}
     pending = {o['symbol'] for o in account['orders'] if o['status'] == 'QUEUED'}
     symbols = sorted(active | pending | {r['symbol'] for r in chosen})

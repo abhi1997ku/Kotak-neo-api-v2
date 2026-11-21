@@ -1,7 +1,4 @@
-"""Continuous five-minute order-block 2R signal observation. Never fills or places orders.
-
-Run: python -m backend.indstocks_monitor
-"""
+"""Shared candle normalization and read-only futures metadata helpers."""
 from __future__ import annotations
 
 import json
@@ -12,7 +9,7 @@ from pathlib import Path
 import pandas as pd
 
 from backend.indstocks_data import client
-from backend.order_block_strategy import STRATEGY
+
 
 
 
@@ -76,67 +73,4 @@ def refresh_master(now: pd.Timestamp) -> None:
     temporary = path.with_suffix(".tmp")
     temporary.write_text(json.dumps(rows))
     temporary.replace(path)
-
-
-def observe(database: Path, now: pd.Timestamp, provider=None) -> dict:
-    """Persist idempotent observations, explicitly distinguishing replayed setups."""
-    future = resolve_future(now)
-    code = "NFO_" + future["SECURITY_ID"]
-    start = now.normalize() - pd.Timedelta(days=6)
-    history = (provider or client).history([code], int(start.timestamp() * 1000), int(now.timestamp() * 1000))
-    one, five = completed_bars(history["data"].get(code, {}).get("candles") or [], now)
-    from backend.order_block_strategy import signals, STRATEGY
-    setups = signals(five, now)
-    records = [{**s, "entry_price": s["entry"], "stop_price": s["stop"],
-                "target_price": s["target"]} for s in setups]
-    accepted = pd.DataFrame(records)
-    rejected = pd.DataFrame()
-    current = one[one.index.date == now.date()]
-    with sqlite3.connect(database) as db:
-        db.execute("CREATE TABLE IF NOT EXISTS observations (contract TEXT, timestamp TEXT, side TEXT, accepted INTEGER, payload TEXT, observed_at TEXT, PRIMARY KEY(contract,timestamp,side))")
-        for frame, valid in ((accepted, 1), (rejected, 0)):
-            for record in json.loads(frame.to_json(orient="records", date_format="iso")):
-                stamp = pd.Timestamp(record["timestamp"])
-                if stamp.tz_convert("Asia/Kolkata").date() != now.date():
-                    continue
-                record["execution_status"] = "SETUP_RECORDED" if valid else "REJECTED"
-                record["historical_observation"] = (now - stamp).total_seconds() > 60
-                db.execute("INSERT OR IGNORE INTO observations VALUES (?,?,?,?,?,?)",
-                           (code, record["timestamp"], record["side"], valid, json.dumps(record), now.isoformat()))
-        counts = db.execute("SELECT accepted,COUNT(*) FROM observations WHERE substr(observed_at,1,10)=? GROUP BY accepted", (str(now.date()),)).fetchall()
-    return {"strategy": STRATEGY, "target_r": 2.0, "mode": "signal-observation-only", "contract": future["TRADING_SYMBOL"],
-            "checked_at": now.isoformat(), "last_closed_bar": str(one.index[-1]) if len(one) else None,
-            "today_bars": len(current), "accepted": dict(counts).get(1, 0), "rejected": dict(counts).get(0, 0),
-            "orders_enabled": False, "fills_enabled": False, "fill_blocker": "UNVERIFIED_QUOTE_TIME"}
-
-
-def main() -> None:
-    """Poll once per minute during the session; persist sanitized health state."""
-    ROOT.mkdir(exist_ok=True)
-    # A database write lock prevents duplicate monitor processes.
-    guard = sqlite3.connect(ROOT / "indstocks_monitor_lock.sqlite", timeout=0)
-    guard.execute("CREATE TABLE IF NOT EXISTS lock (id INTEGER)")
-    guard.commit()
-    guard.execute("BEGIN EXCLUSIVE")
-    while True:
-        now = pd.Timestamp.now(tz="Asia/Kolkata")
-        try:
-            if now.weekday() >= 5 or not "09:15" <= now.strftime("%H:%M") <= "15:35":
-                state = {"mode": "signal-observation-only", "state": "outside_session", "checked_at": now.isoformat(), "fills_enabled": False}
-            else:
-                refresh_master(now)
-                state = observe(ROOT / "indstocks_ob_v3_observations.sqlite", now)
-        except Exception as exc:
-            # Provider error bodies and credentials must never appear in logs.
-            state = {"state": "error", "error_type": type(exc).__name__, "checked_at": now.isoformat(), "fills_enabled": False}
-        temporary = ROOT / "indstocks_ob_status.tmp"
-        state.update(strategy=STRATEGY, target_r=2.0, orders_enabled=False)
-        temporary.write_text(json.dumps(state))
-        temporary.replace(ROOT / "indstocks_ob_status.json")
-        print(json.dumps(state), flush=True)
-        time.sleep(60)
-
-
-if __name__ == "__main__":
-    main()
 

@@ -5,6 +5,7 @@ import { apiClient } from "../services/api";
 import { managedTrades } from "../services/managedTrades";
 import { managedDefaults } from "../services/managedDefaults";
 import { isResearchWorkspace } from "../services/workspace";
+import { prepareBatch, type BatchLeg } from "../services/batchOrders";
 
 export interface OrderTicketRequest {
   symbol: string;
@@ -21,14 +22,16 @@ export interface OrderTicketRequest {
   limitPrice?: number;
   isExit?: boolean;
   isHoldingSale?: boolean;
+  basketOnly?: boolean;
 }
 
 interface OrderTicketModalProps {
   ticket: OrderTicketRequest;
   onClose: () => void;
+  onAddToBasket?: (leg: BatchLeg) => void;
 }
 
-export function OrderTicketModal({ ticket, onClose }: OrderTicketModalProps) {
+export function OrderTicketModal({ ticket, onClose, onAddToBasket }: OrderTicketModalProps) {
   const queryClient = useQueryClient();
   const submitting = useRef(false);
   const [side, setSide] = useState<"BUY" | "SELL">(ticket.side);
@@ -49,7 +52,7 @@ export function OrderTicketModal({ ticket, onClose }: OrderTicketModalProps) {
   const managedRequest = useRef({ signature: "", id: "" });
   const canAttach = Boolean(ticket.isExit && ticket.side === "SELL");
   const attaching = managed && canAttach;
-  const canManage = !isResearchWorkspace && (!ticket.isExit || canAttach) && !ticket.isHoldingSale && Boolean(ticket.instrumentToken)
+  const canManage = !ticket.basketOnly && !isResearchWorkspace && (!ticket.isExit || canAttach) && !ticket.isHoldingSale && Boolean(ticket.instrumentToken)
     && Boolean(managedDefaults(ticket.tradingSymbol || ticket.symbol, ticket.exchangeSegment, 1))
     && ["nse_fo", "bse_fo"].includes(ticket.exchangeSegment);
 
@@ -84,9 +87,26 @@ export function OrderTicketModal({ ticket, onClose }: OrderTicketModalProps) {
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [isSubmitting, onClose]);
 
+  const addToBasket = () => {
+    if (submitting.current || !onAddToBasket || managed || ticket.isExit || ticket.isHoldingSale || orderType === "SL") return;
+    try {
+      const leg: BatchLeg = {
+        trading_symbol: ticket.tradingSymbol, scrip_token: ticket.instrumentToken || "",
+        exchange_segment: ticket.exchangeSegment, product, transaction_type: side,
+        quantity: Number(quantity), lot_size: quantityStep, order_type: orderType,
+        price: orderType === "L" ? Number(price) : undefined,
+      };
+      prepareBatch("basket", [leg]);
+      submitting.current = true;
+      onAddToBasket(leg);
+      onClose();
+    } catch (error) { submitting.current = false; setMessage(error instanceof Error ? error.message : "Cannot add this leg to the basket."); }
+  };
+
   const submitOrder = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (submitting.current) return;
+    if (ticket.basketOnly) { addToBasket(); return; }
     const quantityValue = attaching ? Number(ticket.maxQuantity) : Number(quantity);
     const priceValue = Number(price);
     if (!Number.isInteger(quantityValue) || quantityValue < 1) {
@@ -211,7 +231,7 @@ export function OrderTicketModal({ ticket, onClose }: OrderTicketModalProps) {
         <div className="flex items-start justify-between border-b border-slate-800 px-5 py-4">
           <div>
             <h2 id="order-ticket-title" className="text-base font-semibold text-slate-100">
-              {attaching ? "Add target & stop to position" : managed ? "Live managed trade - real orders" : ticket.isHoldingSale ? "Sell holding" : ticket.isExit ? "Exit position" : "Place order"}
+              {ticket.basketOnly ? "Add to basket" : attaching ? "Add target & stop to position" : managed ? "Live managed trade - real orders" : ticket.isHoldingSale ? "Sell holding" : ticket.isExit ? "Exit position" : "Place order"}
             </h2>
             <p className="mt-1 text-sm text-slate-400">{ticket.symbol}</p>
           </div>
@@ -221,6 +241,7 @@ export function OrderTicketModal({ ticket, onClose }: OrderTicketModalProps) {
         </div>
 
         <div className="space-y-4 px-5 py-4">
+          {ticket.basketOnly && <p className="rounded-lg border border-sky-800 bg-sky-950/40 p-3 text-xs text-sky-200">Choose Buy or Sell, quantity and price for this basket leg. Adding it saves a draft; orders are sent only from Review basket.</p>}
           <div className="flex items-center justify-between rounded-lg border border-slate-800 bg-slate-950 px-3 py-2">
             <span className="text-xs uppercase tracking-wide text-slate-500">LTP</span>
             <span className="font-semibold tabular-nums text-slate-100">{ltp > 0 ? <> &#8377;{ltp.toFixed(2)}</> : "Unavailable"}</span>
@@ -300,10 +321,15 @@ export function OrderTicketModal({ ticket, onClose }: OrderTicketModalProps) {
           {message && <p role="alert" className="rounded bg-red-500/10 px-3 py-2 text-xs text-red-300">{message}</p>}
         </div>
 
+        {onAddToBasket && !ticket.basketOnly && !managed && !ticket.isExit && !ticket.isHoldingSale && orderType !== "SL" && (
+          <div className="border-t border-slate-800 px-5 pt-4">
+            <button type="button" disabled={isSubmitting} onClick={addToBasket} className="w-full rounded-lg border border-sky-700 px-3 py-2 text-sm text-sky-200 disabled:opacity-50">Add to basket — review before sending</button>
+          </div>
+        )}
         <div className="flex gap-2 border-t border-slate-800 px-5 py-4">
           <button type="button" onClick={onClose} disabled={isSubmitting} className="flex-1 rounded-lg border border-slate-700 px-4 py-2.5 text-sm text-slate-300 hover:bg-slate-800 disabled:opacity-50">Cancel</button>
           <button type="submit" disabled={isSubmitting} className={`flex-1 rounded-lg px-4 py-2.5 text-sm font-semibold text-white disabled:opacity-50 ${side === "BUY" ? "bg-emerald-600 hover:bg-emerald-500" : "bg-red-600 hover:bg-red-500"}`}>
-            {managed ? (isSubmitting ? "Saving managed trade..." : attaching ? "Attach target & stop" : "Buy with live target & stop") : <>
+            {ticket.basketOnly ? "Add to basket" : managed ? (isSubmitting ? "Saving managed trade..." : attaching ? "Attach target & stop" : "Buy with live target & stop") : <>
             {isSubmitting ? "Sending..." : orderType === "SL" ? "Place SL Limit" : `${ticket.isHoldingSale ? "Sell" : ticket.isExit ? "Exit" : side} ${ticket.symbol}`}
             </>}
           </button>

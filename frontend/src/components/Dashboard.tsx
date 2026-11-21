@@ -1,6 +1,9 @@
 import { PaperWorkspaceLink } from "./PaperWorkspaceLink";
 import { ManagedTradesPanel } from "./ManagedTradesPanel";
 import { OrderAcknowledgementStatus } from "./OrderAcknowledgementStatus";
+import { BatchOrderModal } from "./BatchOrderModal";
+import { prepareBatch, type BatchLeg, type BatchMode } from "../services/batchOrders";
+import { positionExitLegs } from "../services/positionExits";
 import { useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useAuth } from "../contexts/AuthContext";
@@ -21,6 +24,22 @@ export function Dashboard() {
   const [selectedSymbol, setSelectedSymbol] = useState<any | null>({ symbol: "NIFTY 50", name: "Nifty 50", option_chain_symbol: "NIFTY" });
   const [orderTicket, setOrderTicket] = useState<OrderTicketRequest | null>(null);
   const [showPortfolio, setShowPortfolio] = useState(false);
+  const [basket, setBasket] = useState<BatchLeg[]>([]);
+  const [batchReview, setBatchReview] = useState<{ mode: BatchMode; legs: BatchLeg[] } | null>(null);
+  const [batchError, setBatchError] = useState("");
+
+  const addToBasket = (leg: BatchLeg) => {
+    prepareBatch("basket", [...basket, leg]);
+    setBasket(current => [...current, leg]);
+    setBatchError("");
+  };
+
+  const reviewExits = (positions: Position[]) => {
+    try {
+      setBatchReview({ mode: "exit", legs: positionExitLegs(positions) });
+      setBatchError("");
+    } catch (error) { setBatchError(error instanceof Error ? error.message : "Cannot prepare exits."); }
+  };
 
   const handleRefresh = () => {
     void queryClient.refetchQueries({ type: "active" });
@@ -29,7 +48,7 @@ export function Dashboard() {
   const handleOrderRequest = (
     instrument: OrderInstrument,
     side: "BUY" | "SELL",
-    options: Partial<Pick<OrderTicketRequest, "quantity" | "maxQuantity" | "product" | "isExit" | "isHoldingSale" | "orderType" | "limitPrice">> = {},
+    options: Partial<Pick<OrderTicketRequest, "quantity" | "maxQuantity" | "product" | "isExit" | "isHoldingSale" | "orderType" | "limitPrice" | "basketOnly">> = {},
   ) => {
     const instrumentData = instrument as SearchInstrument & WatchlistItem & Position;
     const exchangeSegment = (instrumentData.exchange_segment
@@ -50,6 +69,7 @@ export function Dashboard() {
       limitPrice: options.limitPrice,
       isExit: options.isExit,
       isHoldingSale: options.isHoldingSale,
+      basketOnly: options.basketOnly,
     });
   };
 
@@ -119,7 +139,7 @@ export function Dashboard() {
       <div className="flex min-h-screen flex-col items-stretch lg:flex-row">
         <aside className="w-full shrink-0 border-b border-slate-800 bg-slate-900/80 p-4 lg:w-80 lg:border-b-0 lg:border-r" aria-label="Search and portfolio">
           <h2 className="mb-3 text-sm font-semibold text-slate-300">Search instruments</h2>
-          <SearchSuggestions onSelectSymbol={handleSelectSymbol} onOrderRequest={handleOrderRequest} />
+          <SearchSuggestions onSelectSymbol={handleSelectSymbol} onOrderRequest={handleOrderRequest} onBasketRequest={instrument => handleOrderRequest(instrument, "BUY", { basketOnly: true })} />
           <button
             type="button"
             onClick={() => setShowPortfolio((open) => !open)}
@@ -152,12 +172,25 @@ export function Dashboard() {
             />
 
             <OrderAcknowledgementStatus />
+            <section aria-label="Basket orders" className="rounded-xl border border-sky-900 bg-slate-900 p-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-sm font-semibold">Basket orders · {basket.length}/20 legs</h3>
+                <button type="button" disabled={!basket.length} onClick={() => setBatchReview({ mode: "basket", legs: [...basket] })} className="rounded bg-sky-700 px-3 py-2 text-sm disabled:opacity-40">Review basket ({basket.length})</button>
+              </div>
+              <p className="mt-2 text-xs text-slate-400">Use “+ Basket” beside a search result, or “Add to basket” in an Option Chain ticket. Review all legs before sending real orders.</p>
+              {basket.map((leg, index) => <div key={index} className="mt-2 flex items-center justify-between gap-2 text-xs">
+                <span>{index + 1}. {leg.transaction_type} {leg.quantity} · {leg.trading_symbol} · {leg.product} · {leg.order_type === "MKT" ? "Market" : `Limit ${leg.price}`}</span>
+                <button type="button" aria-label={`Remove basket leg ${index + 1}`} onClick={() => setBasket(current => current.filter((_, i) => i !== index))} className="text-red-300">Remove</button>
+              </div>)}
+              <p className="mt-2 text-[10px] text-slate-500">Drafts stay in this tab until submitted or the page is refreshed. Adding a leg does not place an order.</p>
+            </section>
             <ManagedTradesPanel />
-            <PositionsPanel onExitPosition={handleExitPosition} />
+            {batchError && <p role="alert" className="rounded bg-red-950 p-3 text-sm text-red-200">{batchError}</p>}
+            <PositionsPanel onExitPosition={handleExitPosition} onExitPositions={reviewExits} />
             <OrdersPanel />
 
             {selectedSymbol?.option_chain_symbol && (
-              <OptionChainPanel key={selectedSymbol.option_chain_symbol} symbol={selectedSymbol.option_chain_symbol} displayName={selectedSymbol.name} />
+              <OptionChainPanel key={selectedSymbol.option_chain_symbol} symbol={selectedSymbol.option_chain_symbol} displayName={selectedSymbol.name} onAddToBasket={addToBasket} />
             )}
 
 
@@ -166,11 +199,13 @@ export function Dashboard() {
       </div>
       {orderTicket && (
         <OrderTicketModal
-          key={`${orderTicket.tradingSymbol}-${orderTicket.side}-${orderTicket.isExit ? "exit" : orderTicket.isHoldingSale ? "holding-sale" : "order"}`}
+          key={`${orderTicket.tradingSymbol}-${orderTicket.side}-${orderTicket.basketOnly ? "basket" : orderTicket.isExit ? "exit" : orderTicket.isHoldingSale ? "holding-sale" : "order"}`}
           ticket={orderTicket}
           onClose={() => setOrderTicket(null)}
+          onAddToBasket={addToBasket}
         />
       )}
+      {batchReview && <BatchOrderModal mode={batchReview.mode} legs={batchReview.legs} onClose={() => setBatchReview(null)} onAttempt={() => { if (batchReview.mode === "basket") setBasket([]); }} />}
     </div>
   );
 }

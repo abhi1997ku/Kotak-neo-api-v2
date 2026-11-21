@@ -28,11 +28,11 @@ def rank(frames, benchmark, at):
             if today.isna().any().any() or (today.Volume <= 0).any():
                 raise ValueError("Missing or zero-volume minutes")
             history = frame[frame.index.date < at.date()]
-            volumes = []
-            for _, session in history.groupby(history.index.date):
-                clock = session.between_time("09:15", (at-pd.Timedelta(minutes=1)).strftime("%H:%M"))
-                if len(clock) == len(expected) and (clock.index.to_series().diff().dropna() == pd.Timedelta(minutes=1)).all():
-                    volumes.append(float(clock.Volume.sum()))
+            clock = history.between_time("09:15", (at-pd.Timedelta(minutes=1)).strftime("%H:%M"))
+            # Validation guarantees unique minute-aligned timestamps. Exactly N
+            # rows inside this N-minute window therefore means complete coverage.
+            grouped = clock.Volume.groupby(clock.index.normalize()).agg(['size', 'sum'])
+            volumes = grouped.loc[grouped['size'] == len(expected), 'sum'].tolist()
             if len(volumes) < 20:
                 raise ValueError("Need 20 complete prior same-time sessions")
             baseline = float(pd.Series(volumes[-20:]).median())

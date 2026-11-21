@@ -4,7 +4,7 @@ import { LoginForm } from "./components/LoginForm";
 import { Dashboard } from "./components/Dashboard";
 import { useEffect, useState, lazy, Suspense } from "react";
 import { isResearchWorkspace } from "./services/workspace";
-const OrderBlockPaperPanel = lazy(() => import("./components/OrderBlockPaperPanel"));
+const BankniftyPaperPanel = lazy(() => import("./components/BankniftyPaperPanel"));
 const IntradayStocksPanel = lazy(() => import("./components/IntradayStocksPanel"));
 const ScreenerPanel = lazy(() => import("./components/ScreenerPanel").then(module => ({ default: module.ScreenerPanel })));
 
@@ -52,13 +52,13 @@ function App() {
           <div className="mx-auto max-w-7xl">
             <nav aria-label="Paper trading navigation" className="mb-4 flex flex-wrap gap-4 text-sm text-slate-400">
               <span>Paper trading &amp; research</span>
-              <a href="#order-block-paper" aria-current={!swingPaper && !intradayPaper ? "page" : undefined} className={!swingPaper && !intradayPaper ? "text-emerald-300" : "hover:text-slate-100"}>Order block paper</a>
+              <a href="#banknifty-paper" aria-current={!swingPaper && !intradayPaper ? "page" : undefined} className={!swingPaper && !intradayPaper ? "text-emerald-300" : "hover:text-slate-100"}>Index paper</a>
               <a href="#intraday-stocks" aria-current={intradayPaper ? "page" : undefined} className={intradayPaper ? "text-emerald-300" : "hover:text-slate-100"}>Intraday stocks</a>
               <a href="#stock-paper" aria-current={swingPaper ? "page" : undefined} className={swingPaper ? "text-emerald-300" : "hover:text-slate-100"}>Swing trades</a>
               <a href="http://localhost:5173/">Live terminal</a>
             </nav>
             <Suspense fallback={<p className="text-slate-300">Loading paper workspace…</p>}>
-              {intradayPaper ? <IntradayStocksPanel /> : swingPaper ? <ScreenerPanel /> : <OrderBlockPaperPanel />}
+              {intradayPaper ? <IntradayStocksPanel /> : swingPaper ? <ScreenerPanel /> : <BankniftyPaperPanel />}
             </Suspense>
           </div>
         </main>

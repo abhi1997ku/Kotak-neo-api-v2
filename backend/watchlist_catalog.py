@@ -15,6 +15,12 @@ import requests
 logger = logging.getLogger(__name__)
 
 INDEX_SOURCES = {
+    "niftybank": {
+        "url": "https://www.niftyindices.com/IndexConstituent/ind_niftybanklist.csv",
+        "fallback": Path(__file__).resolve().parent / "data" / "niftybank_constituents.csv",
+        "minimum": 8,
+        "label": "Nifty Bank",
+    },
     "nifty50": {
         "url": "https://www.niftyindices.com/IndexConstituent/ind_nifty50list.csv",
         "fallback": Path(__file__).resolve().parent / "data" / "nifty50_constituents.csv",
@@ -57,15 +63,16 @@ def get_index_constituents(index: str = "nifty50") -> list[dict[str, str]]:
     """Return the selected official index membership, with bundled fallback."""
     key = str(index or "nifty50").strip().lower().replace(" ", "")
     if key not in INDEX_SOURCES:
-        raise ValueError("index must be 'nifty50' or 'nifty500'")
+        raise ValueError("index must be 'nifty50', 'niftybank' or 'nifty500'")
     config = INDEX_SOURCES[key]
     now = time.monotonic()
-    if key in _constituent_cache and now - _constituent_cache_at[key] < _CACHE_SECONDS:
+    cache_age = _CACHE_SECONDS if 'live' in _constituent_sources.get(key,'').lower() else 60
+    if key in _constituent_cache and now - _constituent_cache_at[key] < cache_age:
         return list(_constituent_cache[key])
 
     with _cache_lock:
         now = time.monotonic()
-        if key in _constituent_cache and now - _constituent_cache_at[key] < _CACHE_SECONDS:
+        if key in _constituent_cache and now - _constituent_cache_at[key] < cache_age:
             return list(_constituent_cache[key])
 
         try:

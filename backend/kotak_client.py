@@ -1277,6 +1277,7 @@ class KotakClient:
         trigger_price: float | None = None,
         tag: str | None = None,
         scrip_token: str | None = None,
+        client_order_id: str | None = None,
     ) -> Dict[str, Any]:
         """Place an order through the SDK wrapper."""
         self.ensure_logged_in()
@@ -1287,8 +1288,11 @@ class KotakClient:
         # Kotak treats `ig` as the client order ID. The UI's tag is a stable
         # order label, so add a per-submission suffix to keep later orders from
         # being rejected as duplicate client order IDs.
-        tag_prefix = "".join(character for character in str(tag or "terminal").upper() if character.isalnum())[:3] or "ORD"
-        client_order_id = f"{tag_prefix}{uuid.uuid4().hex[:12]}"
+        if client_order_id is None:
+            tag_prefix = "".join(character for character in str(tag or "terminal").upper() if character.isalnum())[:3] or "ORD"
+            client_order_id = f"{tag_prefix}{uuid.uuid4().hex[:12]}"
+        elif not client_order_id.isascii() or not client_order_id.isalnum() or not 1 <= len(client_order_id) <= 20:
+            raise KotakClientError("Order placement failed: invalid durable client order ID.")
         result = self.client.place_order(
             exchange_segment=exchange_segment,
             product=product,
@@ -1426,7 +1430,7 @@ class KotakClient:
             # (sym/trdSym, trnsTp, fldQty) rather than a pre-aggregated net
             # position. Combine those fills so executed quantities are visible
             # in the terminal's Positions panel.
-            positions_by_symbol: dict[str, dict[str, Any]] = {}
+            positions_by_identity: dict[tuple[str, str, str], dict[str, Any]] = {}
             for p in raw_positions:
                 symbol = str(_first_value(
                     p,
@@ -1443,45 +1447,55 @@ class KotakClient:
                 if not symbol:
                     continue
 
+                exchange_segment = str(_first_value(p, "exSeg", "exchange_segment", "exchangeSegment", default="nse_cm")).strip().lower()
+                product = str(_first_value(p, "product", "prod", "pCode", "productCode", "prd", default="")).strip().upper()
+                instrument_token = str(_first_value(p, "tok", "pSymbol", "instrument_token", "instrumentToken", default="")).split("|")[-1].strip()
+                display_lot_size = 1
                 component_fields = ("cfBuyQty", "flBuyQty", "cfSellQty", "flSellQty")
                 if any(field in p and p[field] not in (None, "") for field in component_fields):
-                    qty = (
+                    order_qty = (
                         _integer(p.get("cfBuyQty"))
                         + _integer(p.get("flBuyQty"))
                         - _integer(p.get("cfSellQty"))
                         - _integer(p.get("flSellQty"))
                     )
-                    order_qty = qty
                     lot_size = _number(_first_value(p, "lotSz", "lotSize", default=1), 1)
-                    exchange_segment = str(_first_value(p, "exSeg", "exchangeSegment", default="")).lower()
-                    if exchange_segment.endswith("_fo") and lot_size > 1:
-                        qty = int(qty / lot_size)
+                    if exchange_segment.endswith("_fo") and lot_size > 1 and lot_size.is_integer():
+                        display_lot_size = int(lot_size)
                 else:
                     net_qty = _first_value(p, "netQty", "netQuantity", "netPosition", "net_position", default=None)
                     if net_qty is not None:
-                        qty = _integer(net_qty)
+                        # Net quantities already carry their direction; a side
+                        # field may describe the most recent fill, not the net.
+                        order_qty = _integer(net_qty)
                     else:
-                        raw_qty = _first_value(p, "qty", "quantity", "buyQty", "sellQty", default=None)
-                        qty = _integer(raw_qty) if raw_qty is not None else 0
+                        raw_qty = _first_value(p, "qty", "quantity", default=None)
                         fill_qty = _first_value(p, "fldQty", "filledQty", "filledQuantity", "tradeQty", default=None)
-                        # Kotak fill rows often contain qty=0 alongside fldQty.
-                        if fill_qty is not None and (raw_qty is None or qty == 0):
-                            fill_qty = _integer(fill_qty)
-                            side = str(_first_value(p, "trnsTp", "transactionType", "side", default="B")).upper()
-                            qty = -fill_qty if side in {"S", "SELL"} else fill_qty
-                    order_qty = qty
+                        side = str(_first_value(p, "trnsTp", "transactionType", "side", default="")).strip().upper()
+                        if fill_qty is not None or raw_qty is not None:
+                            # fldQty is the executed quantity even when qty
+                            # contains the larger submitted order quantity.
+                            order_qty = _integer(fill_qty if fill_qty is not None else raw_qty)
+                            if side in {"S", "SELL"}:
+                                order_qty = -abs(order_qty)
+                            elif side in {"B", "BUY"}:
+                                order_qty = abs(order_qty)
+                            elif fill_qty is not None and order_qty:
+                                raise KotakClientError(f"Cannot determine the side of a position fill for {symbol}.")
+                        else:
+                            order_qty = _integer(p.get("buyQty")) - _integer(p.get("sellQty"))
 
-                if qty == 0:
+                if order_qty == 0:
                     continue
 
-                position = positions_by_symbol.setdefault(
-                    symbol,
+                position = positions_by_identity.setdefault(
+                    (symbol, exchange_segment, product),
                     {
                         "symbol": symbol,
-                        "exchange_segment": str(_first_value(p, "exSeg", "exchange_segment", "exchangeSegment", default="nse_cm")).lower(),
-                        "instrument_token": str(_first_value(p, "tok", "pSymbol", "instrument_token", "instrumentToken", default="")).split("|")[-1],
-                        "product": str(_first_value(p, "product", "prod", "pCode", "productCode", "prd", default="")).strip().upper(),
-                        "qty": 0,
+                        "exchange_segment": exchange_segment,
+                        "instrument_token": instrument_token,
+                        "product": product,
+                        "display_lot_size": display_lot_size,
                         "order_quantity": 0,
                         "buy_qty": 0,
                         "buy_value": 0.0,
@@ -1492,19 +1506,13 @@ class KotakClient:
                         "pnl_pct": 0.0,
                     },
                 )
+                if position["instrument_token"] and instrument_token and position["instrument_token"] != instrument_token:
+                    raise KotakClientError(f"Conflicting instrument tokens for position {symbol} ({exchange_segment}, {product}).")
                 if not position["instrument_token"]:
-                    position["instrument_token"] = str(_first_value(
-                        p,
-                        "tok",
-                        "pSymbol",
-                        "instrument_token",
-                        "instrumentToken",
-                        default="",
-                    )).split("|")[-1]
-                if not position["product"]:
-                    position["product"] = str(_first_value(
-                        p, "product", "prod", "pCode", "productCode", "prd", default=""
-                    )).strip().upper()
+                    position["instrument_token"] = instrument_token
+                if position["display_lot_size"] != display_lot_size:
+                    # Mixed response shapes must never add lots to units.
+                    position["display_lot_size"] = 1
                 avg_price = _number(_first_value(
                     p,
                     "avgPrc",
@@ -1513,13 +1521,12 @@ class KotakClient:
                     "buyAvgPrice",
                     "sellAvgPrice",
                 ))
-                if qty > 0:
-                    position["buy_qty"] += qty
-                    position["buy_value"] += qty * avg_price
+                if order_qty > 0:
+                    position["buy_qty"] += order_qty
+                    position["buy_value"] += order_qty * avg_price
                 else:
-                    position["sell_qty"] += abs(qty)
-                    position["sell_value"] += abs(qty) * avg_price
-                position["qty"] += qty
+                    position["sell_qty"] += abs(order_qty)
+                    position["sell_value"] += abs(order_qty) * avg_price
                 position["order_quantity"] += order_qty
                 position["current_price"] = position["current_price"] or _number(
                     _first_value(p, "lastRate", "ltp", "lastPrice", "closingPrice")
@@ -1533,8 +1540,8 @@ class KotakClient:
                 )
 
             missing_by_segment: dict[str, list[dict[str, Any]]] = {}
-            for position in positions_by_symbol.values():
-                if position["qty"] and not position["instrument_token"]:
+            for position in positions_by_identity.values():
+                if position["order_quantity"] and not position["instrument_token"]:
                     segment = position["exchange_segment"]
                     if segment in {"nse_cm", "bse_cm", "nse_fo", "bse_fo"}:
                         missing_by_segment.setdefault(segment, []).append(position)
@@ -1562,12 +1569,15 @@ class KotakClient:
                         )).split("|")[-1]
 
             positions = []
-            for position in positions_by_symbol.values():
-                if position["qty"] == 0:
+            for position in positions_by_identity.values():
+                net_units = position["order_quantity"]
+                if net_units == 0:
                     continue
-                if position["qty"] > 0 and position["buy_qty"]:
+                lot_size = position["display_lot_size"]
+                position["qty"] = net_units // lot_size if net_units % lot_size == 0 else net_units / lot_size
+                if net_units > 0 and position["buy_qty"]:
                     position["avg_price"] = position["buy_value"] / position["buy_qty"]
-                elif position["qty"] < 0 and position["sell_qty"]:
+                elif net_units < 0 and position["sell_qty"]:
                     position["avg_price"] = position["sell_value"] / position["sell_qty"]
                 else:
                     position["avg_price"] = 0.0

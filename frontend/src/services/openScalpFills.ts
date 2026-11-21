@@ -2,10 +2,26 @@ import type { Position, Trade } from "./api";
 
 // FIFO matches exits to earlier entries. Never substitute the day's broker average.
 export function openScalpFills(position: Position, trades: Trade[]) {
-  const relevant = trades.filter(t => t.symbol === position.symbol);
+  const symbol = (value: string) => value.toUpperCase().replace(/-EQ$/, "");
+  if (!position.product || !position.exchange_segment || !Number.isSafeInteger(position.order_quantity)) return null;
+  const relevant = trades.filter(t => symbol(t.symbol) === symbol(position.symbol));
   if (relevant.some(t => !t.product || !t.exchange_segment)) return null;
   const matching = relevant.filter(t => t.product === position.product && t.exchange_segment === position.exchange_segment);
-  const timed = matching.map(t => ({ ...t, time: Date.parse(t.timestamp.replace(/^(\d{2})-([A-Za-z]{3})-(\d{4})/, "$2 $1, $3")) }));
+  const unique: Trade[] = [];
+  const seen = new Map<string, string>();
+  for (const trade of matching) {
+    if (trade.trade_id) {
+      const fingerprint = JSON.stringify([trade.order_id || "", trade.side, trade.qty, trade.price, trade.timestamp]);
+      const previous = seen.get(trade.trade_id);
+      if (previous !== undefined) {
+        if (previous !== fingerprint) return null;
+        continue;
+      }
+      seen.set(trade.trade_id, fingerprint);
+    }
+    unique.push(trade);
+  }
+  const timed = unique.map(t => ({ ...t, time: Date.parse(t.timestamp.replace(/^(\d{2})-([A-Za-z]{3})-(\d{4})/, "$2 $1, $3")) }));
   if (timed.some(t => !Number.isFinite(t.time) || !Number.isInteger(t.qty) || t.qty <= 0 || !Number.isFinite(t.price) || t.price <= 0 || !["BUY", "SELL"].includes(t.side))) return null;
   timed.sort((a, b) => a.time - b.time);
   // Opposite-side executions at identical timestamps cannot be reliably ordered.

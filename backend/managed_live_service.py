@@ -113,9 +113,16 @@ class LiveService:
             else:
                 await self.stop_feeds()
                 raise ValueError("Fresh option prices and order feed are required before a managed entry. No entry submitted.")
-            result = await asyncio.to_thread(self.manager.create, request, broker, attach=attach)
+            result = await asyncio.to_thread(self.create_with_batch_guard, request, broker, attach=attach)
             self.wake.set()
             return result
+
+    def create_with_batch_guard(self, request, broker, *, attach=False):
+        # Acquire batch before managed lock, matching manual and batch routes.
+        # Import here to avoid a module cycle with the shared manual order guard.
+        from backend.batch_orders import batch_order_guard
+        with batch_order_guard(broker.client, symbol=request.symbol):
+            return self.manager.create(request, broker, attach=attach)
 
     async def edit(self, trade_id, changes):
         async with self.mutex:

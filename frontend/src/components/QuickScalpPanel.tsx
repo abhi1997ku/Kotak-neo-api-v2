@@ -2,6 +2,7 @@ import { useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { apiClient } from "../services/api";
 import { openScalpFills } from "../services/openScalpFills";
+import { positionKey, positionQuantity, sortPositions } from "../services/positionDisplay";
 
 interface ContractRow {
   strike_price: number;
@@ -27,9 +28,9 @@ export function QuickScalpPanel({ chains, symbol, expiry, ready }: { chains: Con
     const selected = chains.find(item => item[`${leg}_token`] === legs[leg].token);
     if (selected?.[`${leg}_symbol`]) trackedSymbols.add(selected[`${leg}_symbol`]!);
   }
-  const openPositions = (positions.data?.positions || []).filter(position =>
-    position.qty !== 0 && trackedSymbols.has(position.symbol)
-    && (!position.exchange_segment || position.exchange_segment === (symbol === "SENSEX" ? "bse_fo" : "nse_fo")));
+  const openPositions = sortPositions((positions.data?.positions || []).filter(position =>
+    positionQuantity(position) !== 0 && trackedSymbols.has(position.symbol)
+    && (!position.exchange_segment || position.exchange_segment === (symbol === "SENSEX" ? "bse_fo" : "nse_fo"))));
   function change(leg: "call" | "put", values: Partial<typeof legs.call>) {
     if (lock.current) return;
     setLegs(current => ({ ...current, [leg]: { ...current[leg], ...values } }));
@@ -105,9 +106,9 @@ export function QuickScalpPanel({ chains, symbol, expiry, ready }: { chains: Con
       {!positions.isError && openPositions.length === 0 && <p className="text-xs text-slate-400">{positions.isLoading ? "Loading positions…" : "No open positions for the selected or recently traded contracts."}</p>}
       {openPositions.map(position => {
         const entries = fills.isError || !fills.data ? null : openScalpFills(position, fills.data.trades);
-        return <div key={`${position.symbol}-${position.product}-${position.exchange_segment}`} className="flex flex-wrap justify-between gap-2 rounded bg-slate-900 p-2 text-xs">
-          <span>{position.qty > 0 ? "LONG" : "SHORT"} · {position.symbol}<span className="block text-slate-500">{position.product}</span></span>
-          <span>Open quantity: {Math.abs(position.order_quantity ?? position.qty)}</span>
+        return <div key={positionKey(position)} className="flex flex-wrap justify-between gap-2 rounded bg-slate-900 p-2 text-xs">
+          <span>{positionQuantity(position) > 0 ? "LONG" : "SHORT"} · {position.symbol}<span className="block text-slate-500">{position.product}</span></span>
+          <span>Open quantity: {positionQuantity(position)}</span>
           <div className="text-emerald-300">{entries ? entries.map((entry, index) => <div key={`${entry.orderId}-${index}`}><strong>Entry fill: ₹{entry.price.toFixed(2)}</strong> · {entry.quantity} units remaining <span className="text-slate-500">(order {entry.orderId})</span></div>) : <span className="text-amber-200">Waiting for matching execution history; day average is not used.</span>}</div>
         </div>;
       })}

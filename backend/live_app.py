@@ -7,6 +7,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from backend.routes.auth import router as auth_router
 from backend.routes.market import router as market_router
 from backend.routes.orders import router as orders_router
+from backend.routes.batch_orders import router as batch_orders_router
 from backend.routes.positions import router as positions_router
 from backend.routes.watchlist import router as watchlist_router
 from backend.session_manager import get_session_manager
@@ -32,7 +33,7 @@ app.add_middleware(
     allow_origins=[f"http://{host}:{port}" for host in ("localhost", "127.0.0.1") for port in (5173, 5174)],
     allow_credentials=True, allow_methods=["*"], allow_headers=["*"],
 )
-for router in (auth_router, market_router, orders_router, positions_router, watchlist_router, managed_trades_router):
+for router in (auth_router, market_router, orders_router, batch_orders_router, positions_router, watchlist_router, managed_trades_router):
     app.include_router(router, prefix="/api")
 
 

@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field, model_validator
 from backend.kotak_client import KotakClientError
 from backend.session_manager import get_session_manager
 from backend.managed_live_service import manual_order_guard
+from backend.batch_orders import batch_order_guard
 
 router = APIRouter(prefix="/orders", tags=["orders"])
 order_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="broker-order")
@@ -134,7 +135,7 @@ def _place_order(payload: OrderRequest, queued_at: float) -> dict:
         client = session_mgr.get_client()
         if not client:
             raise KotakClientError("Kotak session is not active. Please login first.")
-        with manual_order_guard(client, symbol=payload.trading_symbol):
+        with batch_order_guard(client, symbol=payload.trading_symbol), manual_order_guard(client, symbol=payload.trading_symbol):
             result = client.place_order(
                 exchange_segment=payload.exchange_segment,
                 product=payload.product,
@@ -182,7 +183,7 @@ def modify_order(payload: ModifyOrderRequest) -> dict:
         validity = str(current_order.get("validity") or payload.validity).strip().upper()
         if validity in {"", "NA", "NONE"}:
             validity = "DAY"
-        with manual_order_guard(client, order_id=payload.order_id):
+        with batch_order_guard(client, symbol=current_order.get("symbol")), manual_order_guard(client, order_id=payload.order_id):
             result = client.modify_order(
                 order_id=payload.order_id,
                 price=str(payload.price),

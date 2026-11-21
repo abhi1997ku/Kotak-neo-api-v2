@@ -18,14 +18,8 @@ export default function OptionPaper() {
   return <section className="rounded border border-amber-700 p-4 space-y-3">
     <h2 className="text-xl font-semibold">Options paper simulation · estimates only</h2>
     <p>Two-strike-ITM CE/PE · 2 lots · Buy at displayed asks, sell at displayed bids · Broker orders disabled.</p>
-    <p className="text-sm text-amber-200">Exchange quote time is unverified. Fills use recently received snapshots and displayed depth. P&amp;L excludes fees and extra slippage. The 2R target refers to the underlying, not option premium.</p>
-    <p>Status: {query.isError ? query.error.message : stale ? "Waiting / stale" : state?.status} {state?.error}</p>
-    <p className="text-sm">Execution feed: {stale ? 'Stale' : state?.tick_status ?? 'Awaiting stream'} · Last tick: {time(state?.last_tick_at)} · {state?.execution_source}</p>
-    <details><summary>Entry decisions and data interruptions</summary>
-      <p className="text-xs">Recorded from this update onward. Earlier unfilled setups have no execution audit.</p>
-      {Object.values(state?.execution_decisions ?? {}).slice(-30).reverse().map(e => <p key={e.setup} className="text-sm">{e.setup} · {e.reason} · {time(e.at)}</p>)}
-    </details>
-    <p className="text-sm">New entries end at 15:00 IST; exits are requested at 15:15. All times IST.</p>
+    <p className="text-sm text-amber-200">Exchange quote time is unverified. Fills use recently received snapshots and displayed depth. P&amp;L excludes fees and extra slippage.</p>
+    <p>Status: {query.isError ? query.error.message : state?.status === "NO_STRATEGY" ? "No strategy selected" : stale ? "Waiting / stale" : state?.status} {state?.error}</p>
     <h3 className="font-semibold">Active option position</h3>
     {position ? <div className="rounded border border-blue-500 bg-slate-800 p-3 space-y-1">
       <p>{position.symbol} · Qty {position.quantity} · OPEN</p>

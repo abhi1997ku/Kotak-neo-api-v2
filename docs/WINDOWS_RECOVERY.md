@@ -5,7 +5,7 @@ The repository is `https://github.com/abhi1997ku/Kotak-neo-api-v2.git`. A comple
 ## Before resetting Windows
 
 1. Finish any local trading management and review [managed-trade recovery](MANAGED_LIVE.md). The desktop Stop control stops local processes; it does not close broker positions or cancel broker orders.
-2. Use **Kotak Neo Terminal - Stop** and close any separately started developer servers, data tools and indicator observers. Check status as described in [SERVER_COMMANDS.md](../SERVER_COMMANDS.md).
+2. Use **Kotak Neo Terminal - Stop** and close any separately started developer servers and data tools. Check status as described in [SERVER_COMMANDS.md](../SERVER_COMMANDS.md).
 3. Upload the latest source changes to GitHub. Check the remote repository in a browser and confirm the latest commit contains your source, `Setup.cmd`, `setup.ps1`, the dependency lockfiles and these instructions.
 4. Copy the private files below to an external drive or another trusted backup location that will survive the reset. Do not keep the only backup on the drive you will erase.
 5. Open the backup and verify that `.env` and the saved database files are present. Keep this backup private and preferably encrypted.
@@ -20,12 +20,11 @@ The repository is `https://github.com/abhi1997ku/Kotak-neo-api-v2.git`. A comple
 | `backend/paper_trading.db` and any other backend database files | Older paper-trading records |
 | `screener/training_data/` | Saved paper portfolios, configuration, journals and historical data |
 | `screener/index_research_cache/` | Cached research data, if you want to keep it |
-| Your indicator capture files, including `indicators/research/sessions/` | Captured observations that may not be in the uploaded commit |
 | Other files you created or imported but have not committed | Reports, exports and personal research inputs |
 
 SQLite can store recent changes in accompanying `-wal`, `-shm` or `-journal` files. Copy databases only after all writing processes have stopped, and include any remaining sidecars. Copying just the main database while a process is running can lose recent records. If a service must remain running, use a proper SQLite backup rather than an ordinary file copy.
 
-Browser logins are separate from Git and `.env`. Plan to sign in again. The indicator observer uses a private profile at `%LOCALAPPDATA%\INDstocksIndicatorObserver`; if you choose to back it up, close Edge first and treat that profile as sensitive account data.
+Browser logins are separate from Git and `.env`. Plan to sign in again.
 
 You do not need to back up `.venv/`, `frontend/node_modules/`, `frontend/dist*`, `.runtime/`, Python caches or desktop `.lnk` files. Setup recreates them. Logs are optional troubleshooting history and can contain private information.
 
@@ -50,7 +49,7 @@ foreach ($relativePath in @('', 'backend')) {
         Copy-Item -Destination $targetPath
 }
 
-foreach ($relativePath in @('screener\training_data', 'screener\index_research_cache', 'indicators\research\sessions')) {
+foreach ($relativePath in @('screener\training_data', 'screener\index_research_cache')) {
     $sourcePath = Join-Path $repoPath $relativePath
     if (Test-Path -LiteralPath $sourcePath) {
         $targetParent = Join-Path $backupPath (Split-Path $relativePath -Parent)

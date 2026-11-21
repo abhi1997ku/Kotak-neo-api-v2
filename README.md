@@ -27,7 +27,7 @@ After the one-time setup and account configuration, the desktop Start and Stop s
 
 `Setup.cmd` runs `setup.ps1`. It checks for Python 3.14 and Node.js 22 or newer with npm, installs missing runtimes through [Windows Package Manager (`winget`)](https://learn.microsoft.com/en-us/windows/package-manager/winget/install), creates an isolated `.venv`, installs the pinned Python packages from `requirements.txt` and `requirements-windows.lock.txt`, runs `npm ci` in `frontend`, and creates desktop shortcuts. It copies `.env.example` to `.env` only when `.env` is missing.
 
-The Python lockfile captures this project's working environment, including research, test and indicator-observer packages. Python 3.14 and Node.js 24 are the versions used by the existing working installation. If Node is missing or too old, setup installs the LTS version supplied by the `OpenJS.NodeJS.LTS` package.
+The Python lockfile captures this project's working environment, including research and test packages. Python 3.14 and Node.js 24 are the versions used by the existing working installation. If Node is missing or too old, setup installs the LTS version supplied by the `OpenJS.NodeJS.LTS` package.
 
 Start also checks setup automatically. Dependencies are installed again when the dependency files or runtime change, or when the local installation is missing. An ordinary launch with a current installation skips package installation. The launcher builds the frontend and runs the servers in the background.
 
@@ -94,7 +94,7 @@ If Git reports local changes or a conflict, keep the files and resolve the confl
 | `frontend/package-lock.json` | Frontend dependency versions used by `npm ci` |
 | `frontend/` | React dashboard |
 | `backend/`, `neo_api_client/` | API services and Kotak SDK |
-| `screener/`, `indicators/` | Research and indicator tools |
+| `screener/` | Research tools |
 | `backend/data/`, local `*.db` / `*.sqlite*` files | Saved application state and research data; see the backup guide |
 | `.runtime/` | Local setup and process records; recreated on this PC |
 
@@ -105,13 +105,6 @@ Further reading:
 - [Live trading workspace](docs/LIVE_TRADING.md) and [managed target/stop orders](docs/MANAGED_LIVE.md)
 - [INDstocks paper data](docs/indstocks-paper-data.md), [intraday stocks](docs/INTRADAY_STOCKS.md) and [swing research](docs/SWING_EXPECTANCY.md)
 - [Architecture notes](IMPLEMENTATION_GUIDE.md) and [Kotak endpoint references](docs/)
-- [Indicator research](indicators/README.md)
-
-### Optional indicator observer
-
-The indicator observer is separate from the desktop trading Start/Stop controls. Its Python package is included in the Windows lockfile. It uses installed Microsoft Edge and needs its own website login and chart configuration; no separate browser download is required for the current observer.
-
-Use the observer launchers and read [MULTI_OBSERVER.md](indicators/research/MULTI_OBSERVER.md) for chart setup. Close its own console with Ctrl+C to stop capture. Its private browser profile is stored outside the repository in `%LOCALAPPDATA%\INDstocksIndicatorObserver`.
 
 ## Troubleshooting
 

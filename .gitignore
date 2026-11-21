@@ -43,15 +43,6 @@ screener/index_research_cache/
 screener/training_data/
 .runtime/
 
-# Observer captures and browser profiles can contain session credentials.
-indicators/research/sessions/
-indicators/research/captures/
-indicators/research/profiles/
-indicators/research/browser-profile/
-indicators/research/browser_profile/
-indicators/research/*.json
-indicators/research/*.jsonl
-
 # Local reset backups may include credentials and trading history
 backups/
 *.local-backup.zip

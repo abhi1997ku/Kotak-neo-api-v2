@@ -59,28 +59,11 @@ def option_paper(limit: int = 20, offset: int = 0) -> dict:
     if not 1 <= limit <= 100 or offset < 0:
         raise HTTPException(422, "Invalid history page")
     try:
-        return dashboard(Path(__file__).resolve().parents[1]/"data"/"ob_option_paper.sqlite", limit, offset)
+        result = dashboard(Path(__file__).resolve().parents[1]/"data"/"ob_option_paper.sqlite", limit, offset)
+        result.update(status="NO_STRATEGY", strategy=None, error=None, execution_decisions={}, orders_enabled=False, fills_enabled=False)
+        return result
     except (sqlite3.Error, OSError, ValueError):
         raise HTTPException(503, "Paper journal temporarily unavailable") from None
-
-
-@router.get("/order-block-research")
-def order_block_research() -> dict:
-    """Read a fixed local replay artifact; no market requests or order placement."""
-    import json
-    from pathlib import Path
-    path = Path(__file__).resolve().parents[1] / "data" / "order_block_research.json"
-    if not path.exists():
-        return {"state": "not_run", "orders_enabled": False, "fills_enabled": False, "summary": {}}
-    try:
-        result = json.loads(path.read_text())
-        # Bound dashboard output while retaining full diagnostics on disk.
-        result["reports"] = {symbol: {"as_of": report["as_of"], "outcomes": report.get("outcomes", []), "zones": report["zones"][-20:],
-            "setups": report["setups"][-20:], "latest": report["rankings"][-1] if report["rankings"] else None}
-            for symbol, report in result["reports"].items()}
-        return {**result, "state": "historical_replay"}
-    except (OSError, ValueError, KeyError, TypeError):
-        raise HTTPException(503, "Order-block replay report unavailable") from None
 
 
 @router.get("/indices")
@@ -129,36 +112,9 @@ async def stream(websocket: WebSocket) -> None:
 
 @router.get("/monitor")
 def monitor() -> dict:
-    """Read saved observations without contacting either broker."""
-    import json
-    import sqlite3
-    from datetime import datetime
-    from pathlib import Path
-    from zoneinfo import ZoneInfo
-    root = Path(__file__).resolve().parents[1] / "data"
-    now = datetime.now(ZoneInfo("Asia/Kolkata"))
-    state = {}
-    path = root / "indstocks_ob_status.json"
-    if path.exists():
-        try:
-            state = json.loads(path.read_text())
-        except (OSError, ValueError):
-            state = {"state": "unreadable"}
-    try:
-        age = max(0, (now - datetime.fromisoformat(state["checked_at"])).total_seconds())
-    except (KeyError, ValueError, TypeError):
-        age = None
-    rows = []
-    database = root / "indstocks_ob_v3_observations.sqlite"
-    if database.exists():
-        try:
-            with sqlite3.connect(database.as_uri() + "?mode=ro", uri=True, timeout=2) as db:
-                entries = db.execute("SELECT payload,accepted FROM observations WHERE substr(observed_at,1,10)=? ORDER BY timestamp DESC", (str(now.date()),)).fetchall()
-            rows = [{**json.loads(payload), "accepted": bool(accepted)} for payload, accepted in entries]
-        except (sqlite3.Error, ValueError):
-            raise HTTPException(503, "Saved observations are temporarily unavailable") from None
-    return {"status": state, "stale": age is None or age > 150, "date": str(now.date()), "signals": rows,
-            "accepted": sum(r["accepted"] for r in rows), "rejected": sum(not r["accepted"] for r in rows),
+    """No strategy is installed; retain a neutral status for paper clients."""
+    return {"status": {"state": "NO_STRATEGY"}, "stale": False,
+            "signals": [], "accepted": 0, "rejected": 0,
             "fills_enabled": False, "orders_enabled": False}
 
 

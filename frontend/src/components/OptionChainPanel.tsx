@@ -4,10 +4,12 @@ import { ChevronDown, TrendingUp, TrendingDown } from "lucide-react";
 import { apiClient, type OptionToken } from "../services/api";
 import { OrderTicketModal, type OrderTicketRequest } from "./OrderTicketModal";
 import { QuickScalpPanel } from "./QuickScalpPanel";
+import type { BatchLeg } from "../services/batchOrders";
 
 interface OptionChainPanelProps {
   symbol: string;
   displayName?: string;
+  onAddToBasket?: (leg: BatchLeg) => void;
 }
 
 interface ChainData {
@@ -30,7 +32,7 @@ interface ChainData {
   put_oi?: number;
 }
 
-export function OptionChainPanel({ symbol, displayName }: OptionChainPanelProps) {
+export function OptionChainPanel({ symbol, displayName, onAddToBasket }: OptionChainPanelProps) {
   const queryClient = useQueryClient();
   const [expiry, setExpiry] = useState<string>("");
   const [showExpiries, setShowExpiries] = useState(false);
@@ -438,7 +440,7 @@ export function OptionChainPanel({ symbol, displayName }: OptionChainPanelProps)
         </div>
       )}
 
-      {orderTicket && <OrderTicketModal key={`${orderTicket.tradingSymbol}-${orderTicket.side}`} ticket={orderTicket} onClose={() => setOrderTicket(null)} />}
+      {orderTicket && <OrderTicketModal key={`${orderTicket.tradingSymbol}-${orderTicket.side}`} ticket={orderTicket} onClose={() => setOrderTicket(null)} onAddToBasket={onAddToBasket} />}
     </div>
   );
 }

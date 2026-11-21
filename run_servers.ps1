@@ -76,7 +76,6 @@ function Test-ProjectProcess($Process, [string]$Role) {
                 $commandLine -match "--port[ =]+$FrontendPort(?:\s|$)"
         }
         'stock-worker' { return $commandLine -match '(?:^|\s)-m\s+backend\.intraday_paper_worker(?:\s|$)' }
-        'option-worker' { return $commandLine -match '(?:^|\s)-m\s+backend\.option_paper(?:\s|$)' }
     }
     return $false
 }
@@ -160,7 +159,7 @@ function Show-Status {
         }
     }
     if ($Workspace -eq 'paper') {
-        foreach ($role in @('stock-worker', 'option-worker')) {
+        foreach ($role in @('stock-worker')) {
             $workers = @(Get-ManagedRoots $role $processes)
             Write-Host "Paper ${role}: $(if ($workers.Count -gt 0) { 'running' } else { 'stopped' })"
         }
@@ -214,8 +213,7 @@ function Start-Servers {
     if ($Workspace -eq 'paper') {
         $processes = @(Get-CimInstance Win32_Process)
         foreach ($entry in @(
-            @{ Role = 'stock-worker'; Module = 'backend.intraday_paper_worker'; Log = 'intraday_stock_worker' },
-            @{ Role = 'option-worker'; Module = 'backend.option_paper'; Log = 'option_paper' }
+            @{ Role = 'stock-worker'; Module = 'backend.intraday_paper_worker'; Log = 'intraday_stock_worker' }
         )) {
             if (@(Get-ManagedRoots $entry.Role $processes).Count -eq 0) {
                 Start-ManagedProcess -Role $entry.Role -Executable $Python -Arguments @('-m', $entry.Module) `
@@ -232,7 +230,7 @@ function Start-Servers {
 function Stop-Servers {
     $processes = @(Get-CimInstance Win32_Process)
     $roles = @('frontend', 'backend')
-    if ($Workspace -eq 'paper') { $roles += @('stock-worker', 'option-worker') }
+    if ($Workspace -eq 'paper') { $roles += @('stock-worker') }
     $stopIds = @()
     foreach ($role in $roles) {
         foreach ($root in @(Get-ManagedRoots $role $processes)) {

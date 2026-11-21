@@ -15,9 +15,10 @@ export interface SearchInstrument {
 interface SearchSuggestionsProps {
   onSelectSymbol: (symbol: SearchInstrument) => void;
   onOrderRequest: (symbol: SearchInstrument, side: "BUY" | "SELL") => void;
+  onBasketRequest?: (symbol: SearchInstrument) => void;
 }
 
-export function SearchSuggestions({ onSelectSymbol, onOrderRequest }: SearchSuggestionsProps) {
+export function SearchSuggestions({ onSelectSymbol, onOrderRequest, onBasketRequest }: SearchSuggestionsProps) {
   const [query, setQuery] = useState("");
   const [exchange, setExchange] = useState("NSE");
   const [message, setMessage] = useState("");
@@ -72,6 +73,13 @@ export function SearchSuggestions({ onSelectSymbol, onOrderRequest }: SearchSugg
     setIsOpen(false);
   };
 
+  const handleBasketRequest = (symbol: SearchInstrument) => {
+    onBasketRequest?.(symbol);
+    setQuery("");
+    setSuggestions([]);
+    setIsOpen(false);
+  };
+
   return (
     <div className="relative w-full">
       <div className="mb-2 flex gap-2" aria-label="Search instrument type">
@@ -102,13 +110,16 @@ export function SearchSuggestions({ onSelectSymbol, onOrderRequest }: SearchSugg
             <div className="divide-y divide-slate-700">
               {message && <p className="px-3 py-2 text-xs text-slate-400">{message}</p>}
               {suggestions.map((symbol) => (
-                <div key={`${symbol.exchange}-${symbol.symbol}`} className="flex items-center gap-2 px-2 py-2 hover:bg-slate-700/70">
-                  <button onClick={() => handleSelectSymbol(symbol)} className="min-w-0 flex-1 text-left">
+                <div key={`${symbol.exchange}-${symbol.symbol}`} className="space-y-2 px-3 py-2 hover:bg-slate-700/70">
+                  <button type="button" onClick={() => handleSelectSymbol(symbol)} className="block w-full min-w-0 text-left">
                     <div className="truncate font-semibold text-slate-100">{symbol.symbol}</div>
                     <div className="truncate text-xs text-slate-400">{symbol.name}</div>
                   </button>
-                  <button type="button" onClick={() => handleOrderRequest(symbol, "BUY")} className="rounded bg-emerald-700/80 px-2 py-1 text-[10px] font-semibold text-white hover:bg-emerald-600">Buy</button>
-                  <button type="button" onClick={() => handleOrderRequest(symbol, "SELL")} className="rounded bg-red-700/80 px-2 py-1 text-[10px] font-semibold text-white hover:bg-red-600">Sell</button>
+                  <div className="flex flex-wrap gap-2">
+                    <button type="button" onClick={() => handleOrderRequest(symbol, "BUY")} className="rounded bg-emerald-700/80 px-3 py-1 text-xs font-semibold text-white hover:bg-emerald-600">Buy</button>
+                    <button type="button" onClick={() => handleOrderRequest(symbol, "SELL")} className="rounded bg-red-700/80 px-3 py-1 text-xs font-semibold text-white hover:bg-red-600">Sell</button>
+                    {onBasketRequest && <button type="button" aria-label={`Add ${symbol.symbol} to basket`} onClick={() => handleBasketRequest(symbol)} className="rounded border border-sky-600 bg-sky-900/50 px-3 py-1 text-xs font-semibold text-sky-100 hover:bg-sky-800">+ Basket</button>}
+                  </div>
                 </div>
               ))}
             </div>
