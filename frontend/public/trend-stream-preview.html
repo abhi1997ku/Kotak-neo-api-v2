@@ -1,0 +1,103 @@
+﻿<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>9:15 Trend Desk — paper workspace</title></head><body style="margin:0;background:#111214">
+<section id="trend-stream" aria-label="YouTube stream preview with paper strategy trends">
+<style>
+#trend-stream{font-family:Inter,Arial,sans-serif;color:#f4f5ef;background:#111214;padding:12px;border-radius:16px;container-type:inline-size}
+#trend-stream .screen{box-sizing:border-box;aspect-ratio:16/9;background:radial-gradient(ellipse at 15% 100%,#203e3b,transparent 62%),linear-gradient(120deg,#112b2b,#101c22 70%);border-radius:10px;padding:4.5%;display:flex;flex-direction:column;justify-content:space-between;gap:20px}
+#trend-stream header,#trend-stream footer{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+#trend-stream header strong{font:italic 600 clamp(17px,3.5cqw,32px) Georgia,serif}
+#trend-stream small{font-size:clamp(10px,1.7cqw,14px);color:#c1d1ca}
+#trend-stream .indices{display:grid;grid-template-columns:1fr 1fr;gap:5%}
+#trend-stream .index{border-top:1px solid #55706d;padding-top:12px}
+#trend-stream .name{font-weight:650;letter-spacing:.12em;font-size:clamp(12px,2.4cqw,20px)}
+#trend-stream .value{font:500 clamp(19px,5.3cqw,53px) Georgia,serif;margin-top:8px;color:#a9e6c8}
+#trend-stream .down{color:#f0bf99}
+#trend-stream .flat{color:#cccfda}
+.track{display:flex;height:10px;background:#ffffff16;border-radius:5px;overflow:hidden;margin:22px 0 6px}
+.scale{display:flex;justify-content:space-between;color:#aabbb7;font-size:12px}
+.caption{margin:8px 0;color:#cedbd7}
+#session{letter-spacing:.05em}
+@media(max-width:540px){#trend-stream .indices{grid-template-columns:1fr;gap:20px}}
+#trend-stream .info{padding:14px 4px 3px}
+#trend-stream h3{font:650 clamp(16px,2.7cqw,23px) Inter,Arial,sans-serif;margin:0 0 6px}
+</style>
+<div class="screen">
+<header><strong>9:15 Trend Desk</strong><small><time id="ist-clock"></time> IST</small></header>
+<small id="session">Connecting to paper workspace…</small>
+<div class="indices">
+<article class="index"><div class="name">NIFTY 50</div><div class="value"></div><p class="caption"></p><small class="history"></small></article>
+<article class="index"><div class="name">BANK NIFTY</div><div class="value"></div><p class="caption"></p><small class="history"></small></article>
+</div>
+<div><small>Latest confirmation</small><p class="caption" id="latest-change" aria-live="polite"></p></div>
+
+<footer><small>No commentary</small><small>Broadcast hours · 09:15 – 15:40 IST</small></footer>
+</div>
+<div class="info"><h3>Nifty &amp; Bank Nifty Trend Watch | No Commentary</h3><small>9:15 Trend Desk · Paper workspace</small></div>
+</section>
+<script>
+const indices = ['NIFTY', 'BANKNIFTY'];
+const cards = document.querySelectorAll('.index');
+const history = new Map(indices.map(key => [key, []]));
+const clock = document.getElementById('ist-clock');
+const statusLine = document.getElementById('session');
+const latest = document.getElementById('latest-change');
+const time = new Intl.DateTimeFormat('en-GB', {timeZone:'Asia/Kolkata', hour:'2-digit', minute:'2-digit', hourCycle:'h23'});
+const day = new Intl.DateTimeFormat('en-GB', {timeZone:'Asia/Kolkata', year:'numeric', month:'short', day:'numeric'});
+function tick() {
+  const now = new Date();
+  clock.textContent = day.format(now) + ' · ' + time.format(now);
+  clock.dateTime = now.toISOString();
+}
+function clearCard(card, message) {
+  card.querySelector('.value').className = 'value flat';
+  card.querySelector('.value').textContent = '—';
+  card.querySelector('.caption').textContent = message;
+  card.querySelector('.history').textContent = '';
+}
+async function refresh() {
+  try {
+    const response = await fetch('http://localhost:8003/api/paper/trendikaterr', {
+      cache:'no-store', signal:AbortSignal.timeout(6000)
+    });
+    if (!response.ok) throw new Error('Unavailable');
+    const data = await response.json();
+    if (!data.symbols) throw new Error('Missing symbols');
+    const confirmed = [];
+    indices.forEach((key,i) => {
+      const card = cards[i];
+      const signal = data.symbols[key]?.last_signal;
+      const at = Date.parse(signal?.closed_at);
+      if (!Number.isFinite(at) || !['BUY','SELL'].includes(signal.side)) {
+        history.set(key, []);
+        clearCard(card,'Waiting for a confirmed paper signal');
+        return;
+      }
+      const up = signal.side === 'BUY';
+      const state = up ? 'Uptrend' : 'Downtrend';
+      const label = day.format(at) + ' · ' + time.format(at) + ' IST';
+      card.querySelector('.value').className = up ? 'value' : 'value down';
+      card.querySelector('.value').textContent = (up ? '↗ ' : '↘ ') + state;
+      card.querySelector('.caption').textContent = 'Last confirmed: ' + label;
+      const records = history.get(key);
+      if (records.length && records.at(-1).date !== day.format(at)) records.length = 0;
+      if (!records.length || records.at(-1).at !== at) {
+        records.push({at,date:day.format(at),text:time.format(at) + (up ? ' ↗' : ' ↘')});
+        if (records.length > 6) records.shift();
+      }
+      card.querySelector('.history').textContent = 'Observed here: ' + records.map(entry => entry.text).join('  ·  ');
+      confirmed.push({at,text:card.querySelector('.name').textContent + ' · ' + state + ' · ' + label});
+    });
+    latest.textContent = confirmed.sort((a,b) => b.at-a.at)[0]?.text || 'No confirmed signals yet';
+    statusLine.textContent = 'Paper workspace · Last confirmed trends';
+  } catch {
+    statusLine.textContent = 'Paper workspace unavailable · Reconnecting';
+    cards.forEach(card => clearCard(card,'No current snapshot'));
+    latest.textContent = 'Waiting for the paper workspace';
+  } finally {
+    setTimeout(refresh, 3000);
+  }
+}
+tick();
+setInterval(tick,1000);
+refresh();
+</script></body></html>

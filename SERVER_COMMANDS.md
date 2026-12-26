@@ -1,8 +1,8 @@
 # Windows server commands
 
-For normal use, double-click **Kotak Neo Terminal - Start** or **Kotak Neo Terminal - Stop** on the desktop. These control both live and paper workspaces. The matching `.cmd` files work directly from the project folder.
+For normal use, choose **Kotak Neo Live - Start/Stop** or **Paper Trade - Start/Stop** on the desktop. Each shortcut controls only its named workspace. To place Paper on a separate Windows virtual desktop, switch to that desktop before starting Paper. If its Chrome window is already open, move it using Task View instead of restarting.
 
-Run the following commands from the project root in PowerShell. `-Workspace all` matches the desktop trading shortcuts; omitting `-Workspace` selects only `live`.
+Run the following commands from the project root in PowerShell. `-Workspace all` controls both workspaces, as do the project folder's `Start Trading Terminal.cmd` and `Stop Trading Terminal.cmd` when run without arguments. Omitting `-Workspace` in PowerShell selects only `live`.
 
 ## Setup and repair
 
@@ -33,7 +33,7 @@ Run one command at a time. Replace `all` with `live` or `paper` to manage just t
 
 Start checks the local installation automatically, builds the frontend, and runs the servers in the background. It leaves an already running workspace in place. Stop and Restart use the launcher's process records and verified project processes; a port occupied by an unrelated process is reported as a conflict. Process records are local files in `.runtime/`.
 
-Restart clears the in-memory Kotak login. Stop also stops the paper workers when `paper` or `all` is selected. Closing a browser tab does not stop a server. The separate indicator observer has its own console and is stopped with Ctrl+C.
+Restart clears the in-memory Kotak login. The paper backend owns the Supertrend options paper worker; starting or stopping the paper server starts or stops that worker. Stop still recognizes previously launched legacy workers for cleanup. Closing or minimizing a browser tab does not stop the paper worker.
 
 | Workspace | Dashboard | Backend | App module |
 | --- | --- | --- | --- |
@@ -52,8 +52,6 @@ Logs are in the project root:
 | Live frontend | `frontend_server.log` | `frontend_server_error.log` |
 | Paper backend | `paper_backend_server.log` | `paper_backend_server_error.log` |
 | Paper frontend | `paper_frontend_server.log` | `paper_frontend_server_error.log` |
-| Intraday paper worker | `intraday_stock_worker.log` | `intraday_stock_worker_error.log` |
-| Option paper worker | `option_paper.log` | `option_paper_error.log` |
 
 For example:
 
@@ -96,4 +94,4 @@ cd frontend
 npm.cmd run dev -- --host 127.0.0.1 --port 5173 --strictPort
 ```
 
-Use port `5174` and open `http://localhost:5174/?workspace=paper` for paper development. The foreground paper backend alone does not launch the separate paper worker processes; use the normal launcher for the full paper workspace. Press Ctrl+C in each console to stop foreground processes.
+Use port `5174` and open `http://localhost:5174/?workspace=paper` for paper development. The Supertrend worker runs with the paper backend. Its durable journal and candle seed are in `backend/data/supertrend_paper/`; an OS lock prevents a second server from executing the same paper strategy. Press Ctrl+C in each console to stop foreground processes.

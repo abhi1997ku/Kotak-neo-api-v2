@@ -5,8 +5,10 @@ from pathlib import Path
 from typing import Any
 
 class PaperJournal:
-    def __init__(self, path: Path | None = None) -> None:
+    def __init__(self, path: Path | None = None, *, readonly: bool = False) -> None:
         self.path = path if path is not None else Path(__file__).resolve().parent / "paper_trading.db"
+        if readonly:
+            return
         with sqlite3.connect(self.path) as db:
             db.execute("CREATE TABLE IF NOT EXISTS paper_trades (id INTEGER PRIMARY KEY, opened_at TEXT, closed_at TEXT, symbol TEXT, quantity INTEGER, entry_price REAL, exit_price REAL, points_pnl REAL, pnl REAL, exit_reason TEXT)")
             db.execute("CREATE TABLE IF NOT EXISTS paper_day_candles (trade_date TEXT NOT NULL, minute INTEGER NOT NULL, opened_at TEXT NOT NULL, open REAL NOT NULL, high REAL NOT NULL, low REAL NOT NULL, close REAL NOT NULL, volume INTEGER NOT NULL, PRIMARY KEY (trade_date, minute))")
@@ -112,7 +114,9 @@ class PaperJournal:
             db.execute("INSERT INTO paper_day_events (trade_date,occurred_at,event_type,direction,ltp,details) VALUES (?,?,?,?,?,?)", (trade_date, datetime.now(timezone.utc).isoformat(), event_type, direction, ltp, details))
 
     def day_audit(self, trade_date: str) -> dict[str, Any]:
-        with sqlite3.connect(self.path) as db:
+        if not self.path.exists():
+            return {"trade_date": trade_date, "candles": [], "events": []}
+        with sqlite3.connect(self.path.resolve().as_uri() + "?mode=ro", uri=True) as db:
             candles = db.execute("SELECT opened_at,open,high,low,close,volume FROM paper_day_candles WHERE trade_date=? ORDER BY minute", (trade_date,)).fetchall()
             events = db.execute("SELECT occurred_at,event_type,direction,ltp,details FROM paper_day_events WHERE trade_date=? ORDER BY id", (trade_date,)).fetchall()
         return {"trade_date": trade_date, "candles": [dict(zip(("opened_at","open","high","low","close","volume"), row)) for row in candles], "events": [dict(zip(("occurred_at","event_type","direction","ltp","details"), row)) for row in events]}
@@ -128,7 +132,9 @@ class PaperJournal:
             if clear_position:
                 db.execute("DELETE FROM paper_runtime WHERE key='position'")
     def report(self) -> dict[str, Any]:
-        with sqlite3.connect(self.path) as db: rows=db.execute("SELECT opened_at,closed_at,symbol,quantity,entry_price,exit_price,points_pnl,pnl,exit_reason FROM paper_trades ORDER BY id DESC").fetchall()
+        if not self.path.exists():
+            return {"trades": [], "trade_count": 0, "wins": 0, "total_pnl": 0, "win_rate": 0}
+        with sqlite3.connect(self.path.resolve().as_uri() + "?mode=ro", uri=True) as db: rows=db.execute("SELECT opened_at,closed_at,symbol,quantity,entry_price,exit_price,points_pnl,pnl,exit_reason FROM paper_trades ORDER BY id DESC").fetchall()
         keys=("opened_at","closed_at","symbol","quantity","entry_price","exit_price","points_pnl","pnl","exit_reason"); trades=[dict(zip(keys,r)) for r in rows]; wins=sum(1 for t in trades if (t["pnl"] or 0)>0)
         return {"trades":trades,"trade_count":len(trades),"wins":wins,"total_pnl":round(sum(t["pnl"] or 0 for t in trades),2),"win_rate":round(100*wins/len(trades),2) if trades else 0}
     def csv(self) -> str:

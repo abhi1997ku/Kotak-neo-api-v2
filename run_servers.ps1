@@ -44,7 +44,7 @@ if ($Workspace -eq 'paper') {
     $BackendPort = 8003
     $FrontendPort = 5174
     $BackendApp = 'backend.indstocks_app:app'
-    $UiSuffix = '/?workspace=paper'
+    $UiSuffix = '/?workspace=strategy'
     $LogPrefix = 'paper_'
 }
 $BackendLog = Join-Path $RepoRoot "${LogPrefix}backend_server.log"
@@ -97,16 +97,35 @@ function Get-ManagedRoots([string]$Role, [array]$Processes) {
 
 function Get-ProcessTree([int]$RootId, [array]$Processes) {
     $visited = New-Object 'System.Collections.Generic.HashSet[int]'
-    $pending = New-Object 'System.Collections.Generic.Queue[int]'
-    $pending.Enqueue($RootId)
+    $pending = New-Object 'System.Collections.Generic.Queue[object]'
+    $root = $Processes | Where-Object { $_.ProcessId -eq $RootId } | Select-Object -First 1
+    if (-not $root) { return }
+    $pending.Enqueue($root)
     while ($pending.Count -gt 0) {
-        $nextId = $pending.Dequeue()
-        if (-not $visited.Add($nextId)) { continue }
-        $nextId
-        foreach ($child in @($Processes | Where-Object { $_.ParentProcessId -eq $nextId })) {
-            $pending.Enqueue([int]$child.ProcessId)
+        $parent = $pending.Dequeue()
+        if (-not $visited.Add([int]$parent.ProcessId)) { continue }
+        [int]$parent.ProcessId
+        foreach ($child in $Processes) {
+            # Windows retains the numeric parent PID after exit, even when
+            # that PID is reused by a process launched later.
+            if ($child.ParentProcessId -eq $parent.ProcessId -and
+                $child.CreationDate -ge $parent.CreationDate -and
+                $child.Name -in @('python.exe', 'node.exe', 'chrome.exe', 'chrome_crashpad_handler.exe')) {
+                $pending.Enqueue($child)
+            }
         }
     }
+}
+
+function Get-PaperChromeRoots([array]$Processes) {
+    $profiles = @('trendikaterr_paper', 'vp_sniper_paper') | ForEach-Object {
+        [regex]::Escape((Join-Path $RepoRoot "backend\data\$_\chrome"))
+    }
+    $profile = '(?:' + ($profiles -join '|') + ')'
+    @($Processes | Where-Object {
+        $_.Name -eq 'chrome.exe' -and
+        $_.CommandLine -match ('(?:^|\s)--user-data-dir=(?:"' + $profile + '"|' + $profile + ')(?:\s|$)')
+    })
 }
 
 function Assert-PortAvailableOrManaged([int]$Port, [string]$Role, [array]$Processes) {
@@ -141,7 +160,10 @@ function Start-ManagedProcess {
 }
 
 function Open-Dashboard {
-    if (-not $NoBrowser) { Start-Process "http://localhost:$FrontendPort$UiSuffix" | Out-Null }
+    if ($NoBrowser) { return }
+    # The paper worker opens its own dashboard; the launcher opens the viewer.
+    $path = if ($Workspace -eq 'paper') { '/trend-stream-preview.html' } else { $UiSuffix }
+    Start-Process "http://localhost:$FrontendPort$path" | Out-Null
 }
 
 function Show-Status {
@@ -185,9 +207,18 @@ function Start-Servers {
         } finally { Pop-Location }
     }
     if ($backendRoots.Count -eq 0) {
-        Start-ManagedProcess -Role 'backend' -Executable $Python `
-            -Arguments @('-m', 'uvicorn', $BackendApp, '--host', '127.0.0.1', '--port', "$BackendPort") `
-            -Directory $RepoRoot -OutputLog $BackendLog -ErrorLog $BackendErrorLog
+        $previousPaperDashboardMode = $env:TRENDIKATERR_NO_DASHBOARD_TAB
+        $previousPaperStartMode = $env:TRENDIKATERR_OPERATOR_START
+        if ($Workspace -eq 'paper' -and $NoBrowser) { $env:TRENDIKATERR_NO_DASHBOARD_TAB = '1' }
+        if ($Workspace -eq 'paper') { $env:TRENDIKATERR_OPERATOR_START = '1' }
+        try {
+            Start-ManagedProcess -Role 'backend' -Executable $Python `
+                -Arguments @('-m', 'uvicorn', $BackendApp, '--host', '127.0.0.1', '--port', "$BackendPort") `
+                -Directory $RepoRoot -OutputLog $BackendLog -ErrorLog $BackendErrorLog
+        } finally {
+            $env:TRENDIKATERR_NO_DASHBOARD_TAB = $previousPaperDashboardMode
+            $env:TRENDIKATERR_OPERATOR_START = $previousPaperStartMode
+        }
     }
     if ($frontendRoots.Count -eq 0) {
         # Direct node invocation gives Stop a stable PID, without an npm/cmd wrapper.
@@ -210,18 +241,8 @@ function Start-Servers {
     Assert-PortAvailableOrManaged $BackendPort 'backend' $processes
     Assert-PortAvailableOrManaged $FrontendPort 'frontend' $processes
 
-    if ($Workspace -eq 'paper') {
-        $processes = @(Get-CimInstance Win32_Process)
-        foreach ($entry in @(
-            @{ Role = 'stock-worker'; Module = 'backend.intraday_paper_worker'; Log = 'intraday_stock_worker' }
-        )) {
-            if (@(Get-ManagedRoots $entry.Role $processes).Count -eq 0) {
-                Start-ManagedProcess -Role $entry.Role -Executable $Python -Arguments @('-m', $entry.Module) `
-                    -Directory $RepoRoot -OutputLog (Join-Path $RepoRoot "$($entry.Log).log") `
-                    -ErrorLog (Join-Path $RepoRoot "$($entry.Log)_error.log")
-            }
-        }
-    }
+    # The paper server owns the Supertrend worker through its lifespan.
+    # Legacy worker discovery remains above so Stop can clean up an older launch.
     Write-Host "$Workspace servers ready: http://localhost:$FrontendPort$UiSuffix" -ForegroundColor Green
     Write-Host "Backend: http://127.0.0.1:$BackendPort; logs: $BackendLog and $FrontendLog"
     Open-Dashboard
@@ -235,6 +256,12 @@ function Stop-Servers {
     foreach ($role in $roles) {
         foreach ($root in @(Get-ManagedRoots $role $processes)) {
             $stopIds += @(Get-ProcessTree ([int]$root.ProcessId) $processes)
+        }
+    }
+    if ($Workspace -eq 'paper') {
+        # The backend may already have stopped, leaving the dedicated browser.
+        foreach ($chrome in @(Get-PaperChromeRoots $processes)) {
+            $stopIds += @(Get-ProcessTree ([int]$chrome.ProcessId) $processes)
         }
     }
     # Descendants are collected after parents, so reverse the list to stop children first.

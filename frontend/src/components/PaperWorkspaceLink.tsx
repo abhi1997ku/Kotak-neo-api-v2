@@ -1,6 +1,6 @@
 import { useState, type MouseEvent } from "react";
 
-const paperUrl = "http://localhost:5174/?workspace=paper";
+const paperUrl = "http://localhost:5174/?workspace=strategy";
 
 export function PaperWorkspaceLink() {
   const [blocked, setBlocked] = useState(false);
@@ -20,9 +20,9 @@ export function PaperWorkspaceLink() {
   };
 
   return <span>
-    <a href={paperUrl} target="_blank" rel="noopener noreferrer" onClick={openPaper}>Paper &amp; research</a>
+    <a href={paperUrl} target="_blank" rel="noopener noreferrer" onClick={openPaper}>Strategy Workspace</a>
     {blocked && <span role="status" className="mt-2 block text-xs text-amber-300">
-      The browser did not confirm the new tab. <a className="underline" href={paperUrl}>Open paper here</a>, or open {paperUrl} in a browser tab.
+      The browser did not confirm the new tab. <a className="underline" href={paperUrl}>Open Strategy Workspace here</a>, or open {paperUrl} in a browser tab.
     </span>}
   </span>;
 }

@@ -244,7 +244,7 @@ export function PositionsPanel({ onExitPosition, onExitPositions }: PositionsPan
                 <div>
                   <p className="font-medium">{pos.symbol} <span className={`text-[10px] ${pnlQuantity < 0 ? "text-red-300" : "text-emerald-300"}`}>{pnlQuantity < 0 ? "SHORT" : "LONG"}</span></p>
                   <p className="text-xs text-slate-400">
-                    {quantityLabel} ? Open entry avg {averagePrice !== null ? <> &#8377;{averagePrice.toFixed(2)}</> : "pending"}
+                    {quantityLabel} &middot; Open entry avg {averagePrice !== null ? <> &#8377;{averagePrice.toFixed(2)}</> : "pending"}
                   </p>
                   <p className="mt-1 text-xs text-slate-300">
                     LTP {ltp > 0 ? <> &#8377;{ltp.toFixed(2)}</> : "pending"}

@@ -59,7 +59,7 @@ def save_trades(records, *, as_of, period_start, path=DEFAULT_PATH):
 def export_records(path=DEFAULT_PATH, *, closed_only=False):
     if not Path(path).exists():
         return []
-    db = connect(path)
+    db = sqlite3.connect(Path(path).resolve().as_uri() + "?mode=ro", uri=True)
     try:
         query = "SELECT payload, first_seen_at, last_seen_at, data_as_of FROM trades"
         if closed_only:

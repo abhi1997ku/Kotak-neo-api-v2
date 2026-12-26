@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, AsyncIterator, Dict, List, Optional
 
+from backend import kotak_mail
 from dotenv import load_dotenv
 import requests
 
@@ -87,6 +88,21 @@ def _optional_number(value: Any) -> float | None:
         return float(str(value).replace(",", "").strip())
     except (TypeError, ValueError):
         return None
+
+
+def _carried_option_buy_price(row):
+    """Kotak carries overnight cost in amounts rather than avgPrc on some rows."""
+    from math import isfinite
+    qty = _number(row.get("cfBuyQty"))
+    amount = _number(row.get("cfBuyAmt"))
+    # Only use an unmixed carried long. Day activity can have a different basis.
+    if qty <= 0 or amount <= 0 or any(_number(row.get(k)) for k in ("flBuyQty", "flSellQty", "cfSellQty")):
+        return 0.0
+    factors = [_number(row.get(k, 1)) for k in ("multiplier", "genNum", "genDen", "prcNum", "prcDen")]
+    if not all(isfinite(f) and f > 0 for f in factors):
+        return 0.0
+    multiplier, num, den, price_num, price_den = factors
+    return amount / (qty * multiplier * (num / den) * (price_num / price_den))
 
 
 def _integer(value: Any, default: int = 0) -> int:
@@ -1293,7 +1309,7 @@ class KotakClient:
             client_order_id = f"{tag_prefix}{uuid.uuid4().hex[:12]}"
         elif not client_order_id.isascii() or not client_order_id.isalnum() or not 1 <= len(client_order_id) <= 20:
             raise KotakClientError("Order placement failed: invalid durable client order ID.")
-        result = self.client.place_order(
+        result = kotak_mail.broker_action(self.client.place_order, "Place order",
             exchange_segment=exchange_segment,
             product=product,
             price=str(price if price is not None else 0),
@@ -1391,12 +1407,12 @@ class KotakClient:
     def modify_order(self, order_id: str, **kwargs: Any) -> Dict[str, Any]:
         """Modify an existing order via the SDK wrapper."""
         self.ensure_logged_in()
-        return self.client.modify_order(order_id=order_id, **kwargs)
+        return kotak_mail.broker_action(self.client.modify_order, "Modify order", order_id=order_id, **kwargs)
 
     def cancel_order(self, order_id: str, amo: str = "NO") -> Dict[str, Any]:
         """Cancel one order via the SDK wrapper."""
         self.ensure_logged_in()
-        return self.client.cancel_order(order_id=order_id, amo=amo)
+        return kotak_mail.broker_action(self.client.cancel_order, "Cancel order", order_id=order_id, amo=amo)
 
     def get_order_book(self) -> Dict[str, Any]:
         """Fetch open / pending / historical order state."""
@@ -1521,6 +1537,8 @@ class KotakClient:
                     "buyAvgPrice",
                     "sellAvgPrice",
                 ))
+                if not avg_price and exchange_segment == "nse_fo" and product == "NRML":
+                    avg_price = _carried_option_buy_price(p)
                 if order_qty > 0:
                     position["buy_qty"] += order_qty
                     position["buy_value"] += order_qty * avg_price
@@ -2073,7 +2091,7 @@ class KotakClient:
         """Modify an existing order."""
         self.ensure_logged_in()
         try:
-            return self.client.modify_order(order_id=order_id, **kwargs)
+            return kotak_mail.broker_action(self.client.modify_order, "Modify order", order_id=order_id, **kwargs)
         except Exception as exc:
             raise KotakClientError(f"Modify order failed: {exc}") from exc
 
@@ -2081,7 +2099,7 @@ class KotakClient:
         """Cancel one order."""
         self.ensure_logged_in()
         try:
-            return self.client.cancel_order(order_id=order_id, amo=amo, isVerify=True)
+            return kotak_mail.broker_action(self.client.cancel_order, "Cancel order", order_id=order_id, amo=amo, isVerify=True)
         except Exception as exc:
             raise KotakClientError(f"Cancel order failed: {exc}") from exc
 
@@ -2186,6 +2204,7 @@ class KotakClient:
                     "validity": validity,
                     "amo": "YES" if str(_first_value(o, "amo", "isAmo", "ordGenTp", "am", default="NO")).strip().upper() in {"YES", "TRUE", "1", "AMO"} else "NO",
                     "status": str(_first_value(o, "ordSt", "orderStatus", "order_status", "status", "stat", default="UNKNOWN") or "UNKNOWN").upper(),
+                    "reason": str(_first_value(o, "rejRsn", "rejectionReason", "errMsg", "emsg")),
                     "timestamp": str(_first_value(o, "orderTime", "orderDateTime", "ordDtTm", "timestamp")),
                 }
                 if order["side"] == "B":
@@ -2210,6 +2229,9 @@ class KotakClient:
                 if result.get("stCode") == 5203 or result.get("errMsg") == "No Data":
                     return {"trades": []}
                 
+                if (any(result.get(k) for k in ("Error", "error", "errMsg", "emsg")) or
+                        str(result.get("stat", "")).lower() in {"not_ok", "failed", "failure"}):
+                    raise KotakClientError("Kotak trade report failed.")
                 raw_trades = _records(result)
             elif isinstance(result, list):
                 raw_trades = result
@@ -2229,7 +2251,7 @@ class KotakClient:
                     "symbol": _first_value(t, "displaySymbol", "tradingSymbol", "pTrdSymbol", "trdSym", "sym", "symbol", "scripCode", default=""),
                     "side": str(_first_value(t, "transactionType", "trnsTp", "side", default="")).upper(),
                     "qty": _integer(_first_value(t, "tradeQty", "trdQty", "fldQty", "quantity", "qty")),
-                    "price": _number(_first_value(t, "tradePrice", "avgPrc", "averagePrice", "price", "prc")),
+                    "price": _number(_first_value(t, "tradePrice", "flPrc", "avgPrc", "averagePrice", "price", "prc")),
                     "timestamp": str(trade_time),
                     "product": str(_first_value(t, "prod", "product", "pCode", "productCode", default="")).upper(),
                     "exchange_segment": str(_first_value(t, "exSeg", "exchange_segment", "exchangeSegment", default="")).lower(),

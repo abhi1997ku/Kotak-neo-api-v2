@@ -530,3 +530,254 @@ def test_qualified_token_pending_order_cannot_bypass_hedge_check(setup):
     client.client.order_report.side_effect = lambda: {"data": [order(buy, trdSym="", tok="nse_fo|100", trnsTp="S")]}
     assert manager.submit(payload, client)["state"] == "BLOCKED"
     assert placed == []
+
+
+def history_response(item, **changes):
+    return {"data": {"stat": "Ok", "data": [
+        order(item, ordSt="complete", fldQty=item["quantity"], flDtTm="26-Nov-2020 14: 33: 01", **changes),
+        order(item, ordSt="open", flDtTm="26-Nov-2020 14: 32: 53"),
+    ]}}
+
+
+def stored_leg(manager):
+    with manager.db() as db:
+        return json.loads(db.execute("SELECT body FROM batches ORDER BY rowid LIMIT 1").fetchone()[0])["legs"][0]
+
+
+def test_previous_day_history_releases_exit_and_persists_confirmation(setup):
+    manager, client = setup
+    payload = request()
+    manager.submit(payload, client)
+    client.client.order_history = Mock(return_value=history_response(leg()))
+    # Today has no order book row, and a new position need not equal yesterday's zero.
+    with batches.batch_order_guard(client, symbol=leg()["trading_symbol"]):
+        pass
+    saved = stored_leg(manager)
+    assert not saved["_reserved"]
+    assert saved["exit_reconciled"] and saved["_terminal_source"] == "order_history"
+    assert saved["filled_quantity"] == 130
+    assert saved["_released_at"]
+    restored = batches.BatchManager(manager.path, current_client=lambda: client)
+    client.client.order_history.side_effect = AssertionError("A released exit must never query history again")
+    restored.check_active_exits(batches.ManagedBroker(client).account, client, leg())
+    client.place_order.assert_called_once()
+
+
+@pytest.mark.parametrize("history", [
+    {"data": []}, {"data": {"stCode": 5203, "stat": "Not_Ok", "errMsg": "No Data"}},
+    {"Error": "timeout"}, {"data": {"Error": "session expired"}},
+])
+def test_empty_or_failed_old_history_never_releases_flat_position(setup, history):
+    manager, client = setup
+    manager.submit(request(), client)
+    client.client.positions.return_value = {"data": []}
+    client.client.order_history = Mock(return_value=history)
+    with pytest.raises(ValueError, match="order order-1"):
+        with batches.batch_order_guard(client, symbol=leg()["trading_symbol"]):
+            pytest.fail("No terminal proof")
+    assert stored_leg(manager)["_reserved"]
+    client.place_order.assert_called_once()
+
+
+@pytest.mark.parametrize("patch", [{"tok": "999"}, {"prod": "MIS"}, {"nOrdNo": "wrong"}, {"trnsTp": "B"}, {"fldQty": 65}, {"qty": 65}])
+def test_history_requires_exact_terminal_identity_and_full_complete_fill(setup, patch):
+    from backend.batch_reconciliation import read_exit_history
+    _, client = setup
+    row = order(leg(), ordSt="complete", fldQty=130)
+    client.client.order_history = Mock(return_value={"data": {"data": [{**row, **patch}]}})
+    with pytest.raises(ValueError):
+        read_exit_history(client, {**leg(), "order_id": "order-1"})
+
+
+def test_history_conflicting_finals_and_newer_open_event_remain_blocked(setup):
+    from backend.batch_reconciliation import read_exit_history
+    _, client = setup
+    final = order(leg(), ordSt="complete", fldQty=130, flDtTm="26-Nov-2020 14:33:01")
+    for other in [order(leg(), ordSt="cancelled", fldQty=65), order(leg(), ordSt="open", flDtTm="26-Nov-2020 14:34:01")]:
+        client.client.order_history = Mock(return_value={"data": [final, other]})
+        with pytest.raises(ValueError):
+            read_exit_history(client, {**leg(), "order_id": "order-1"})
+
+
+def test_current_pending_order_cannot_be_overridden_by_old_final_history(setup):
+    manager, client = setup
+    manager.submit(request(), client)
+    client.client.order_history = Mock(return_value=history_response(leg()))
+    client.client.order_report.return_value = {"data": [order(leg())]}
+    client.client.positions.return_value = {"data": []}
+    with pytest.raises(ValueError, match="Broker status is open"):
+        with batches.batch_order_guard(client, symbol=leg()["trading_symbol"]):
+            pass
+    client.client.order_history.assert_not_called()
+    assert stored_leg(manager)["_reserved"]
+
+
+def test_status_lookup_reconciles_acknowledged_exit_without_another_order(setup):
+    manager, client = setup
+    payload = request()
+    manager.submit(payload, client)
+    client.client.order_report.return_value = {"data": [order(leg(), ordSt="complete", fldQty=130)]}
+    client.client.positions.return_value = {"data": []}
+    result = manager.get(batches.ManagedBroker(client).account, payload.request_id, client)
+    assert result["legs"][0]["exit_reconciled"]
+    assert result["legs"][0]["status"] == "FILLED"
+    assert not stored_leg(manager)["_reserved"]
+    client.place_order.assert_called_once()
+
+
+def test_same_day_close_and_external_reentry_requires_matching_executions(setup):
+    manager, client = setup
+    manager.submit(request(), client)
+    client.client.order_report.return_value = {"data": [order(leg(), ordSt="complete", fldQty=130)]}
+    client.client.positions.return_value = {"data": [position(leg(), 65)]}
+    rows = [
+        order(leg(), nOrdNo="entry-1", trnsTp="B", fldQty=130, flId="1"),
+        order(leg(), fldQty=130, flId="2"),
+        order(leg(), nOrdNo="entry-2", trnsTp="B", fldQty=65, flId="3"),
+    ]
+    client.client.trade_report = Mock(return_value={"data": rows[:-1]})
+    with pytest.raises(ValueError, match="position confirmation is pending"):
+        with batches.batch_order_guard(client, symbol=leg()["trading_symbol"]):
+            pass
+    client.client.trade_report.return_value = {"data": rows}
+    with batches.batch_order_guard(client, symbol=leg()["trading_symbol"]):
+        pass
+    assert not stored_leg(manager)["_reserved"]
+    client.place_order.assert_called_once()
+
+
+def test_partial_cancel_releases_only_confirmed_remaining_position(setup):
+    manager, client = setup
+    manager.submit(request(), client)
+    client.client.order_report.return_value = {"data": [order(leg(), ordSt="cancelled", fldQty=65)]}
+    with pytest.raises(ValueError, match="position confirmation is pending"):
+        with batches.batch_order_guard(client, symbol=leg()["trading_symbol"]):
+            pass
+    client.client.positions.return_value = {"data": [position(leg(), 65)]}
+    with batches.batch_order_guard(client, symbol=leg()["trading_symbol"]):
+        pass
+    assert stored_leg(manager)["filled_quantity"] == 65
+    assert not stored_leg(manager)["_reserved"]
+
+
+def test_background_reconciles_without_holding_order_lock_during_broker_calls(setup):
+    import threading
+    manager, client = setup
+    manager.submit(request(), client)
+    checks = []
+    def report():
+        def other_thread():
+            with batches.batch_order_guard(client, symbol="UNRELATED"):
+                checks.append("responsive")
+        worker = threading.Thread(target=other_thread)
+        worker.start()
+        worker.join(timeout=2)
+        assert not worker.is_alive(), "Network reads must not hold the order lock"
+        return {"data": [order(leg(), ordSt="complete", fldQty=130)]}
+    client.client.order_report.side_effect = report
+    client.client.positions.return_value = {"data": []}
+    manager.reconcile_account(client)
+    assert checks == ["responsive"]
+    assert not stored_leg(manager)["_reserved"]
+    client.place_order.assert_called_once()
+
+
+def test_background_does_not_query_history_repeatedly_or_release_unknown(setup):
+    manager, client = setup
+    manager.submit(request(), client)
+    client.client.order_history = Mock(return_value={"data": []})
+    manager.reconcile_account(client)
+    manager.reconcile_account(client)
+    client.client.order_history.assert_called_once()
+    assert stored_leg(manager)["_reserved"]
+    client.place_order.assert_called_once()
+
+
+def test_saved_terminal_proof_survives_next_day_empty_order_book(setup):
+    manager, client = setup
+    manager.submit(request(), client)
+    client.client.order_report.return_value = {"data": [order(leg(), ordSt="complete", fldQty=130)]}
+    # A lagging position keeps the guard, but terminal broker evidence is saved.
+    with pytest.raises(ValueError):
+        with batches.batch_order_guard(client, symbol=leg()["trading_symbol"]):
+            pass
+    with manager.db() as db:
+        body = json.loads(db.execute("SELECT body FROM batches").fetchone()[0])
+        body["legs"][0]["_terminal_observed_at"] = "2020-11-26T14:33:01+05:30"
+        db.execute("UPDATE batches SET body=?", (json.dumps(body),))
+    client.client.order_report.return_value = {"data": []}
+    with batches.batch_order_guard(client, symbol=leg()["trading_symbol"]):
+        pass
+    assert not stored_leg(manager)["_reserved"]
+
+
+def queue_operator_confirmation(manager, **changes):
+    with manager.db() as db:
+        body = json.loads(db.execute("SELECT body FROM batches ORDER BY rowid LIMIT 1").fetchone()[0])
+        body["legs"][0]["_operator_resolution_pending"] = {
+            "order_id": "order-1", "trading_symbol": leg()["trading_symbol"], "quantity": 130,
+            "confirmed_status": "CANCELLED_OR_REJECTED", "confirmed_at": "2026-11-30T10:00:00+05:30",
+            "source": "explicit_user_confirmation_in_chat", **changes,
+        }
+        db.execute("UPDATE batches SET body=? WHERE request_id=?", (json.dumps(body), body["request_id"]))
+
+
+def test_operator_confirmation_recovers_legacy_exit_without_claiming_fill(setup):
+    manager, client = setup
+    manager.submit(request(), client)
+    queue_operator_confirmation(manager)
+    client.client.positions.return_value = {"data": []}
+    client.client.order_history = Mock(side_effect=AssertionError("Explicit recovery should not wait on unavailable history"))
+    manager.reconcile_account(client)
+    saved = stored_leg(manager)
+    assert not saved["_reserved"]
+    assert saved["status"] == "ACKNOWLEDGED"
+    assert "_terminal_proof" not in saved and "filled_quantity" not in saved
+    assert saved["_operator_resolution"]["confirmed_status"] == "CANCELLED_OR_REJECTED"
+    assert saved["resolution_source"] == "user_confirmed_final"
+    assert "_operator_resolution_pending" not in saved
+    client.client.order_history.assert_not_called()
+    client.place_order.assert_called_once()
+
+
+@pytest.mark.parametrize("condition", ["position", "pending_order", "wrong_confirmation", "managed", "report_failed", "other_account", "inflight"])
+def test_operator_recovery_never_bypasses_fresh_checks(setup, monkeypatch, condition):
+    manager, client = setup
+    manager.submit(request(), client)
+    queue_operator_confirmation(manager, **({"order_id": "wrong"} if condition == "wrong_confirmation" else {}))
+    client.client.positions.return_value = {"data": []}
+    if condition == "position":
+        client.client.positions.return_value = {"data": [position(leg(), 65)]}
+    if condition == "pending_order":
+        client.client.order_report.return_value = {"data": [order(leg(), nOrdNo="another-pending-order")]}
+    if condition == "managed":
+        @contextmanager
+        def active_managed(*args, **kwargs):
+            raise ValueError("Contract is actively managed")
+            yield
+        monkeypatch.setattr(batches, "manual_order_guard", active_managed)
+    if condition == "report_failed":
+        client.client.positions.return_value = {"Error": "network unavailable"}
+    if condition == "other_account":
+        client.config["ucc"] = "different-account"
+    if condition == "inflight":
+        with manager.db() as db:
+            body = json.loads(db.execute("SELECT body FROM batches").fetchone()[0])
+            body["state"] = "SUBMITTING"
+            db.execute("UPDATE batches SET body=?", (json.dumps(body),))
+    manager.reconcile_account(client)
+    assert stored_leg(manager)["_reserved"]
+    client.place_order.assert_called_once()
+
+
+def test_operator_recovery_runs_on_next_guard_after_restart(setup, monkeypatch):
+    manager, client = setup
+    manager.submit(request(), client)
+    queue_operator_confirmation(manager)
+    client.client.positions.return_value = {"data": []}
+    restored = batches.BatchManager(manager.path, current_client=lambda: client)
+    monkeypatch.setattr(batches, "_manager", restored)
+    with batches.batch_order_guard(client, symbol=leg()["trading_symbol"]):
+        pass
+    assert not stored_leg(manager)["_reserved"]
+    client.place_order.assert_called_once()

@@ -38,9 +38,9 @@ function AppContent() {
 
 function App() {
   const [intradayPaper, setIntradayPaper] = useState(window.location.hash === "#intraday-stocks");
-  const [swingPaper, setSwingPaper] = useState(window.location.hash === "#stock-paper");
+  const [swingPaper, setSwingPaper] = useState(window.location.hash === "#stock-swing");
   useEffect(() => {
-    const update = () => { setSwingPaper(window.location.hash === "#stock-paper"); setIntradayPaper(window.location.hash === "#intraday-stocks"); };
+    const update = () => { setSwingPaper(window.location.hash === "#stock-swing"); setIntradayPaper(window.location.hash === "#intraday-stocks"); };
     window.addEventListener("hashchange", update);
     return () => window.removeEventListener("hashchange", update);
   }, []);
@@ -50,14 +50,14 @@ function App() {
       {isResearchWorkspace ? (
         <main className="min-h-screen bg-slate-950 p-4 md:p-8">
           <div className="mx-auto max-w-7xl">
-            <nav aria-label="Paper trading navigation" className="mb-4 flex flex-wrap gap-4 text-sm text-slate-400">
-              <span>Paper trading &amp; research</span>
-              <a href="#banknifty-paper" aria-current={!swingPaper && !intradayPaper ? "page" : undefined} className={!swingPaper && !intradayPaper ? "text-emerald-300" : "hover:text-slate-100"}>Index paper</a>
-              <a href="#intraday-stocks" aria-current={intradayPaper ? "page" : undefined} className={intradayPaper ? "text-emerald-300" : "hover:text-slate-100"}>Intraday stocks</a>
-              <a href="#stock-paper" aria-current={swingPaper ? "page" : undefined} className={swingPaper ? "text-emerald-300" : "hover:text-slate-100"}>Swing trades</a>
+            <nav aria-label="Strategy navigation" className="mb-4 flex flex-wrap gap-4 text-sm text-slate-400">
+              <span>Strategy workspace · Supertrend options</span>
+              <a href="#index-strategies" aria-current={!swingPaper && !intradayPaper ? "page" : undefined} className={!swingPaper && !intradayPaper ? "text-emerald-300" : "hover:text-slate-100"}>Index strategies</a>
+              <a href="#intraday-stocks" aria-current={intradayPaper ? "page" : undefined} className={intradayPaper ? "text-emerald-300" : "hover:text-slate-100"}>Intraday stock history</a>
+              <a href="#stock-swing" aria-current={swingPaper ? "page" : undefined} className={swingPaper ? "text-emerald-300" : "hover:text-slate-100"}>Stock swing history</a>
               <a href="http://localhost:5173/">Live terminal</a>
             </nav>
-            <Suspense fallback={<p className="text-slate-300">Loading paper workspace…</p>}>
+            <Suspense fallback={<p className="text-slate-300">Loading strategy workspace…</p>}>
               {intradayPaper ? <IntradayStocksPanel /> : swingPaper ? <ScreenerPanel /> : <BankniftyPaperPanel />}
             </Suspense>
           </div>

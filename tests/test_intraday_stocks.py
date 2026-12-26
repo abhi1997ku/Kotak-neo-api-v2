@@ -38,7 +38,7 @@ def test_top_three_and_no_data(tmp_path):
     rows, _ = rank({s: frame for s in "EDCBA"}, benchmark, now)
     assert [r["symbol"] for r in rows] == ["A", "B", "C"]
     report = dashboard(tmp_path)
-    assert report["state"] == "DATA REQUIRED"
+    assert report["state"] == "STRATEGY_REMOVED"
     assert not report["orders_enabled"] and not report["fills_enabled"]
 
 

@@ -2,6 +2,8 @@
 
 A Windows desktop-launched trading dashboard built with React, TypeScript and FastAPI. The live terminal connects to Kotak Neo; the separate paper workspace uses INDstocks market data. This repository also contains the Kotak Neo Python SDK, research tools and endpoint references.
 
+Legacy paper strategies have been removed. The paper workspace now runs the Supertrend colour-change options worker for NIFTY and BANKNIFTY: closed 1-minute index candles, ATR 10 / multiplier 3.2, green-to-CE and red-to-PE, ATM nearest-expiry contracts and 3 lots. It closes and reverses only on colour changes, with a 15:15 IST square-off. This simulates bid/ask-depth fills; it has no broker order connection. The backend must remain running, but the browser may be minimized or closed. Saved legacy history and standalone research remain available.
+
 **Resetting your PC? Complete the [backup checklist](docs/WINDOWS_RECOVERY.md#before-resetting-windows) before deleting or resetting anything.** Git restores the code and setup scripts. Your private `.env`, saved trading data and browser logins need a separate backup.
 
 ## Restore on a fresh Windows PC
@@ -19,7 +21,7 @@ A Windows desktop-launched trading dashboard built with React, TypeScript and Fa
 
 3. Restore your private root `.env` from backup, or edit the `.env` that setup created. Restore any saved data using the [recovery guide](docs/WINDOWS_RECOVERY.md#after-resetting-windows), while the app is stopped.
 
-4. Double-click **Kotak Neo Terminal - Start** on your desktop. The live and paper dashboards open in your browser. Log in to Kotak with a fresh TOTP and your MPIN. Use **Kotak Neo Terminal - Stop** when you want to stop the app's background processes.
+4. Double-click **Kotak Neo Live - Start** or **Paper Trade - Start** on your desktop. Each starts its own workspace. Log in to Kotak with a fresh TOTP and your MPIN for Live. Use the matching **Stop** shortcut to stop only that workspace.
 
 After the one-time setup and account configuration, the desktop Start and Stop shortcuts are the normal controls. Closing a browser tab does not stop the backend or its workers.
 
@@ -55,10 +57,10 @@ Keep `.env` private; Git ignores it. In Kotak's API application settings, check 
 
 | Control | Result |
 | --- | --- |
-| **Kotak Neo Terminal - Start** / `Start Trading Terminal.cmd` | Starts live and paper workspaces, including the paper workers |
-| **Kotak Neo Terminal - Stop** / `Stop Trading Terminal.cmd` | Stops both workspaces and their launcher-managed workers |
-| **Kotak Neo Paper - Start** / `Start Paper Research.cmd` | Starts only paper research |
-| **Kotak Neo Paper - Stop** / `Stop Paper Research.cmd` | Stops only paper research |
+| **Kotak Neo Live - Start** / `Start Trading Terminal.cmd live` | Starts only the live workspace |
+| **Kotak Neo Live - Stop** / `Stop Trading Terminal.cmd live` | Stops only the live workspace |
+| **Paper Trade - Start** / `Start Paper Research.cmd` | Starts only the paper workspace |
+| **Paper Trade - Stop** / `Stop Paper Research.cmd` | Stops only the paper workspace |
 | `Setup.cmd` | Checks installation and refreshes desktop shortcuts |
 
 | Workspace | Dashboard | Backend and health check |

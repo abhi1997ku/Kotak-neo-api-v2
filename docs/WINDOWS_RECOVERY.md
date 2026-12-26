@@ -5,7 +5,7 @@ The repository is `https://github.com/abhi1997ku/Kotak-neo-api-v2.git`. A comple
 ## Before resetting Windows
 
 1. Finish any local trading management and review [managed-trade recovery](MANAGED_LIVE.md). The desktop Stop control stops local processes; it does not close broker positions or cancel broker orders.
-2. Use **Kotak Neo Terminal - Stop** and close any separately started developer servers and data tools. Check status as described in [SERVER_COMMANDS.md](../SERVER_COMMANDS.md).
+2. Use both **Kotak Neo Live - Stop** and **Paper Trade - Stop**, and close any separately started developer servers and data tools. Check status as described in [SERVER_COMMANDS.md](../SERVER_COMMANDS.md).
 3. Upload the latest source changes to GitHub. Check the remote repository in a browser and confirm the latest commit contains your source, `Setup.cmd`, `setup.ps1`, the dependency lockfiles and these instructions.
 4. Copy the private files below to an external drive or another trusted backup location that will survive the reset. Do not keep the only backup on the drive you will erase.
 5. Open the backup and verify that `.env` and the saved database files are present. Keep this backup private and preferably encrypted.
@@ -93,7 +93,7 @@ If generated or private files are already tracked, remove only the relevant file
 2. Double-click **Setup.cmd**. It installs missing Python/Node runtimes, creates the local package environment and desktop shortcuts. The first setup requires internet access.
 3. Keep the application stopped. Copy your backed-up `.env` into the new project root. Restore your backed-up data to the same relative folders. Restore each database and any remaining sidecars together from the same stopped backup; do not mix files from different backup dates.
 4. Do not restore the old `.venv`, `node_modules`, `.runtime` or shortcuts. They contain machine-specific or rebuildable files.
-5. Check Kotak's API IP whitelist and refresh expired INDstocks tokens. Then use **Kotak Neo Terminal - Start**, log in and verify the dashboards and saved history.
+5. Check Kotak's API IP whitelist and refresh expired INDstocks tokens. Then use **Kotak Neo Live - Start** and **Paper Trade - Start**, log in and verify the dashboards and saved history.
 6. Review managed live records and broker positions before choosing any reconcile/resume action. Installation and data restoration do not automatically resume broker protection or close positions.
 
 If no private backup exists, the app can still install and start, but you must enter credentials again and local history starts from whatever remains available. Git cannot recover ignored files that were never uploaded.

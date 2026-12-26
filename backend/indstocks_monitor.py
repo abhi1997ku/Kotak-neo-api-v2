@@ -51,13 +51,12 @@ def resolve_future(now: pd.Timestamp) -> dict:
     return min(candidates, key=lambda r: pd.to_datetime(r["EXPIRY_DATE"]))
 
 
-def refresh_master(now: pd.Timestamp) -> None:
+def refresh_master(now: pd.Timestamp, *, path: Path = ROOT / "indstocks_fno.json") -> None:
     """Refresh the read-only F&O CSV once per local day, with atomic persistence."""
     import csv
     import io
     import requests
     from backend.indstocks_data import INDstocksError
-    path = ROOT / "indstocks_fno.json"
     if path.exists() and pd.Timestamp(path.stat().st_mtime, unit="s", tz="UTC").tz_convert("Asia/Kolkata").date() == now.date():
         return
     try:

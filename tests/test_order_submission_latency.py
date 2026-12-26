@@ -9,6 +9,14 @@ from backend.routes import orders
 from backend.kotak_client import KotakClientError
 
 
+@pytest.fixture(autouse=True)
+def isolated_batch_ledger(tmp_path, monkeypatch):
+    # Timing tests must not load the user's persisted live exit reservations.
+    from backend import batch_orders
+    monkeypatch.setattr(batch_orders, "_manager", None)
+    monkeypatch.setattr(batch_orders, "BATCH_DB_PATH", tmp_path / "unused-batches.sqlite3")
+
+
 def payload():
     return orders.OrderRequest(exchange_segment="nse_fo", product="NRML", order_type="L",
                                transaction_type="BUY", quantity=1, price=10, trading_symbol="TEST")

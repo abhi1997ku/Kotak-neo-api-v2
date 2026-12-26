@@ -75,25 +75,3 @@ def test_contract_cache_survives_day_reset_without_mixing_contracts(tmp_path):
     assert journal.cached_candles("november", now) == []
 
 
-@pytest.mark.parametrize("has_cache", [True, False])
-def test_history_failure_uses_only_matching_contract_cache(tmp_path, monkeypatch, has_cache):
-    import asyncio
-    from backend import paper_agent
-    from backend.paper_journal import PaperJournal
-    agent = paper_agent.PaperAgent.__new__(paper_agent.PaperAgent)
-    agent.journal = PaperJournal(tmp_path / "paper.db")
-    agent.engine = BankNiftySignalEngine()
-    agent.trade_day = "2026-10-12"
-    agent.trade = None
-    agent.state = {"trades_today": 0}
-    monkeypatch.setattr(agent, "_india_now", lambda: datetime(2026, 10, 12, 9, 15, tzinfo=INDIA))
-    def unavailable(*args):
-        raise ValueError("unavailable")
-    monkeypatch.setattr(paper_agent, "fetch_history", unavailable)
-    prior = [OneMinuteCandle(minute("2026-10-09T15:00:00")+i, 100, 100, 100, 100, 10) for i in range(25)]
-    agent.journal.cache_candles("nse_fo|123|OCT" if has_cache else "nse_fo|456|NOV", prior)
-    asyncio.run(agent._prepare_history(object(), {"instrument_token": "123", "symbol": "OCT"}))
-    assert len(agent.engine.candles) == (25 if has_cache else 0)
-    assert "unavailable" in agent.state["warmup_history"]
-    assert agent.engine.diagnostics()["phase"] == "warming_up"
-    assert agent.engine.diagnostics()["required_candles"] == 3

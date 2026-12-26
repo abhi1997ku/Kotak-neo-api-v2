@@ -1,4 +1,5 @@
 """Durable, sequential terminal batches. Acknowledgement never implies a fill."""
+import asyncio
 import hashlib
 import json
 import math
@@ -19,6 +20,7 @@ from backend.kotak_client import _first_value, _nse_fo_row_expiry, _expiry_date
 from backend.managed_broker import FINAL, ManagedBroker, integer, records, order_row
 from backend.managed_live_service import manual_order_guard
 from backend.session_manager import get_session_manager
+from backend.batch_reconciliation import broker_time, fills_confirm_position, read_exit_history, terminal_order
 
 BATCH_DB_PATH = Path(__file__).resolve().parent / "data" / "batch_orders.sqlite3"
 BUY_FILL_WAIT_SECONDS = 60
@@ -91,6 +93,9 @@ def read_orders(client):
         if not isinstance(row, dict):
             raise ValueError("Order report contains an unreadable row.")
         item = order_row(row)
+        at = broker_time(row)
+        if at:
+            item["final_at"] = at.isoformat()
         if not item["id"] or not (item["symbol"] or (item["token"] and item["segment"])):
             raise ValueError("Order report is missing identity; pending orders cannot be checked.")
         result.append(item)
@@ -153,6 +158,7 @@ class BatchManager:
         self.path = str(path)
         self.lock = threading.RLock()
         self.current_client = current_client or (lambda: get_session_manager().get_client())
+        self._history_checked = {}
         Path(path).parent.mkdir(parents=True, exist_ok=True)
         with self.db() as db:
             db.execute("CREATE TABLE IF NOT EXISTS batches (account TEXT, request_id TEXT, fingerprint TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY(account, request_id))")
@@ -179,6 +185,8 @@ class BatchManager:
             db.close()
 
     def save(self, account, batch):
+        if batch["state"] == "UNKNOWN" and all(leg["status"] != "UNKNOWN" for leg in batch["legs"]):
+            batch["state"] = "ACKNOWLEDGED" if all(leg["status"] in {"ACKNOWLEDGED", "FILLED"} for leg in batch["legs"]) else "PARTIAL"
         with self.db() as db:
             db.execute("UPDATE batches SET body=? WHERE account=? AND request_id=?", (json.dumps(batch), account, batch["request_id"]))
 
@@ -210,6 +218,20 @@ class BatchManager:
                     batch["state"] = "UNKNOWN" if "UNKNOWN" in states else "ACKNOWLEDGED" if states <= {"ACKNOWLEDGED", "FILLED"} else "PARTIAL"
                     batch["message"] = "Broker report reconciliation completed. No orders were resent."
                     self.save(account, batch)
+            if client is not None and batch["state"] not in {"SUBMITTING", "WAITING_BUY_FILLS"} and any(leg.get("_reserved") for leg in batch["legs"]):
+                self.check_session(client)
+                orders = read_orders(client)
+                positions = client.client.positions()
+                for leg in batch["legs"]:
+                    if not leg.get("_reserved"):
+                        continue
+                    try:
+                        self.check_reservations(account, leg, orders, position_units(client, leg, positions), client)
+                    except ValueError:
+                        # The reconciliation reason is persisted for the review UI.
+                        pass
+                with self.db() as db:
+                    batch = json.loads(db.execute("SELECT body FROM batches WHERE account=? AND request_id=?", (account, str(request_id))).fetchone()[0])
             return self.public(batch)
 
     def check_session(self, client):
@@ -245,7 +267,7 @@ class BatchManager:
         if reserved:
             orders = read_orders(client)
             for previous in reserved:
-                self.check_reservations(account, previous, orders, position_units(client, previous))
+                self.check_reservations(account, previous, orders, position_units(client, previous), client)
 
     def check_inflight_baskets(self, account, symbol=None, exclude_request_id=None):
         with self.db() as db:
@@ -313,7 +335,110 @@ class BatchManager:
                 raise ValueError("BUY orders did not fully fill within 60 seconds. SELL legs were not sent. Check Order Book: unfilled BUY orders remain live and were not cancelled.")
             time.sleep(min(BUY_FILL_POLL_SECONDS, remaining))
 
-    def check_reservations(self, account, leg, orders, units):
+    def release_operator_confirmed_exit(self, account, client, previous, orders, units):
+        """Finish a specific operator-confirmed recovery only after fresh checks.
+
+        This does not turn human confirmation into a broker fill confirmation.
+        It releases a local guard, sends no order, and retains the original state.
+        """
+        pending = previous.get("_operator_resolution_pending")
+        if not isinstance(pending, dict) or pending.get("order_id") != previous.get("order_id"):
+            return False
+        if pending.get("confirmed_status") not in {"CANCELLED_OR_REJECTED", "COMPLETE", "CANCELLED", "REJECTED", "EXPIRED"}:
+            return False
+        if (pending.get("trading_symbol") != previous["trading_symbol"]
+                or pending.get("quantity") != previous["quantity"] or not pending.get("confirmed_at")):
+            return False
+        self.check_session(client)
+        self.check_inflight_baskets(account, previous["trading_symbol"])
+        with self.db() as db:
+            active = [json.loads(body) for (body,) in db.execute("SELECT body FROM batches WHERE account=?", (account,))]
+        if any(batch["state"] in {"SUBMITTING", "WAITING_BUY_FILLS"}
+               and any(row["trading_symbol"] == previous["trading_symbol"] for row in batch["legs"]) for batch in active):
+            return False
+        if units != 0 or any((same_instrument(order, previous) or order["id"] == previous["order_id"])
+                             and order["status"] not in FINAL for order in orders):
+            return False
+        # A malformed/conflicting record for this exact ID cannot be overruled.
+        if any(order["id"] == previous["order_id"] and (not order_matches_leg(order, previous) or not terminal_order(order)) for order in orders):
+            return False
+        with manual_order_guard(client, symbol=previous["trading_symbol"]):
+            now = datetime.now(ZoneInfo("Asia/Kolkata")).isoformat()
+            previous["_operator_resolution"] = {**pending, "released_at": now,
+                "position_flat": True, "matching_pending_orders": 0,
+                "original_local_status": previous["status"]}
+            previous.update(_reserved=False, _released_at=now, resolution_source="user_confirmed_final",
+                            message="Local exit block released after user verified the final order status in Kotak Neo and fresh reports confirmed a flat position with no pending order. No broker fill was inferred or order sent.")
+            previous.pop("_operator_resolution_pending", None)
+            previous.pop("_reconciliation_error", None)
+        return True
+
+    def reconcile_exit(self, previous, orders, units, history=None, trades=None):
+        """Apply verified evidence to one saved leg; no broker calls or resends."""
+        now = datetime.now(ZoneInfo("Asia/Kolkata"))
+        matching = [order for order in orders if (previous.get("order_id") and order["id"] == previous["order_id"])
+                    or (previous.get("_tag") and order["tag"] == previous["_tag"])]
+        if len(matching) > 1:
+            return "Kotak returned multiple matching orders."
+        proof = None
+        source = "order_book"
+        if matching:
+            order = matching[0]
+            if (not order_matches_leg(order, previous)
+                    or (previous.get("order_id") and order["id"] != previous["order_id"])):
+                return "The broker order identity does not match the saved exit."
+            previous["order_id"] = order["id"]
+            if not terminal_order(order):
+                previous.pop("_terminal_proof", None)
+                previous.pop("_terminal_observed_at", None)
+                return f"Broker status is {order['status'] or 'unknown'}; filled {order['filled']}/{previous['quantity']}."
+            proof = order
+        elif isinstance(history, dict):
+            if not order_matches_leg(history, previous) or history["id"] != previous.get("order_id") or not terminal_order(history):
+                return "Order history does not match the saved exit."
+            proof, source = history, "order_history"
+        elif previous.get("_terminal_proof"):
+            proof, source = previous["_terminal_proof"], previous.get("_terminal_source", "saved_confirmation")
+        if proof is None:
+            return str(history) if isinstance(history, Exception) else "The old order is absent from today's book and its final history is not yet available."
+        if not order_matches_leg(proof, previous) or proof["id"] != previous.get("order_id") or not terminal_order(proof):
+            return "Saved terminal evidence does not match this exit."
+        if previous.get("_terminal_proof"):
+            saved = previous["_terminal_proof"]
+            if saved["filled"] != proof["filled"] or (saved["status"] != proof["status"] and not {saved["status"], proof["status"]} <= FILLED_STATUSES):
+                previous.pop("_terminal_proof", None)
+                previous.pop("_terminal_observed_at", None)
+                return "The broker's final result conflicts with the previously confirmed result."
+        previous["_terminal_proof"] = proof
+        previous["_terminal_source"] = source
+        previous.setdefault("_terminal_observed_at", now.isoformat())
+        previous.update(order_status=proof["status"], filled_quantity=proof["filled"])
+        expected_now = previous["expected_quantity"] + proof["filled"] * (1 if previous["transaction_type"] == "BUY" else -1)
+        # A verified terminal order from a previous session cannot fill again.
+        # Today's position may legitimately be a new trade in that same contract.
+        prior_session = False
+        for stamp in (proof.get("final_at"), previous.get("_terminal_observed_at")):
+            try:
+                at = datetime.fromisoformat(stamp)
+                if at.tzinfo and at.astimezone(ZoneInfo("Asia/Kolkata")).date() < now.date():
+                    prior_session = True
+            except (TypeError, ValueError):
+                pass
+        fills_match = False
+        if trades is not None and units != expected_now and not prior_session:
+            try:
+                fills_match = fills_confirm_position(trades, previous, proof["filled"], units)
+            except (ValueError, TypeError):
+                pass
+        if units != expected_now and not prior_session and not fills_match:
+            return f"Exit is {proof['status']}, but position confirmation is pending (expected {expected_now}, broker reports {units} units)."
+        previous.update(_reserved=False, _released_at=now.isoformat(), exit_reconciled=True,
+                        status="FILLED" if proof["status"] in FILLED_STATUSES else "ACKNOWLEDGED",
+                        message=f"Exit reconciled: {proof['status']}, {proof['filled']}/{previous['quantity']} filled. This exit no longer blocks new trades.")
+        previous.pop("_reconciliation_error", None)
+        return None
+
+    def check_reservations(self, account, leg, orders, units, client=None):
         with self.db() as db:
             saved = db.execute("SELECT body FROM batches WHERE account=?", (account,)).fetchall()
         for (body,) in saved:
@@ -321,28 +446,110 @@ class BatchManager:
             for previous in batch["legs"]:
                 if not previous.get("_reserved") or leg_key(previous) != leg_key(leg):
                     continue
-                matching = [order for order in orders if (previous.get("order_id") and order["id"] == previous["order_id"]) or order["tag"] == previous.get("_tag")]
-                if len(matching) == 1:
-                    order = matching[0]
-                    filled = order["filled"]
-                    expected_now = previous["expected_quantity"] + (filled or 0) * (1 if previous["transaction_type"] == "BUY" else -1)
-                    if (order_matches_leg(order, previous) and order["status"] in FINAL
-                            and filled is not None and 0 <= filled <= previous["quantity"] and units == expected_now):
-                        previous["_reserved"] = False
-                        self.save(account, batch)
-                        continue
-                raise ValueError("A prior batch exit for this contract is still unconfirmed. Check Order Book and let its fills/cancellation reconcile before another batch exit.")
+                if client is not None and self.release_operator_confirmed_exit(account, client, previous, orders, units):
+                    self.save(account, batch)
+                    continue
+                history = None
+                if client is not None and not previous.get("_terminal_proof") and not any(
+                        (previous.get("order_id") and order["id"] == previous["order_id"]) or
+                        (previous.get("_tag") and order["tag"] == previous["_tag"]) for order in orders):
+                    try:
+                        history = read_exit_history(client, previous)
+                    except ValueError as exc:
+                        history = exc
+                reason = self.reconcile_exit(previous, orders, units, history)
+                if reason and client is not None and previous.get("_terminal_proof") and "position confirmation is pending" in reason:
+                    try:
+                        reason = self.reconcile_exit(previous, orders, units, history, client.client.trade_report())
+                    except Exception:
+                        pass
+                if reason:
+                    previous["_reconciliation_error"] = reason
+                    previous["message"] = reason
+                self.save(account, batch)
+                if reason:
+                    raise ValueError(f"A prior batch exit for {previous['trading_symbol']} is still unconfirmed "
+                                     f"(order {previous.get('order_id') or 'ID unavailable'}). {reason} "
+                                     "Check this order in Kotak Order Book/history. No new order was sent.")
 
     def validate_exit(self, account, client, leg, orders=None, positions=None):
         orders = read_orders(client) if orders is None else orders
         units = position_units(client, leg, positions)
-        self.check_reservations(account, leg, orders, units)
+        self.check_reservations(account, leg, orders, units, client)
         if any(same_instrument(order, leg) and order["status"] not in FINAL for order in orders):
             raise ValueError("This contract has a pending or unconfirmed order. Cancel/reconcile it in Order Book before a batch exit.")
         if units != leg["expected_quantity"] or units == 0:
             raise ValueError(f"Position changed: reviewed {leg['expected_quantity']} units, broker now reports {units}. Refresh positions and review again.")
         if leg["quantity"] != abs(units) or leg["transaction_type"] != ("SELL" if units > 0 else "BUY"):
             raise ValueError("Exit side/quantity no longer matches the broker position.")
+
+    def reconcile_account(self, client):
+        """Background reports run outside the order lock; commits never resend orders."""
+        account = ManagedBroker(client).account
+        if not self.lock.acquire(blocking=False):
+            return
+        try:
+            with self.db() as db:
+                snapshot = [json.loads(body) for (body,) in db.execute("SELECT body FROM batches WHERE account=?", (account,))]
+            reserved = [leg for batch in snapshot if batch["state"] not in {"SUBMITTING", "WAITING_BUY_FILLS"}
+                        for leg in batch["legs"] if leg.get("_reserved")]
+        finally:
+            self.lock.release()
+        if not reserved:
+            return
+        self.check_session(client)
+        orders = read_orders(client)
+        positions = client.client.positions()
+        histories = {}
+        trades = None
+        if any(leg.get("_terminal_proof") or any(order["id"] == leg.get("order_id") and terminal_order(order) for order in orders) for leg in reserved):
+            try:
+                trades = client.client.trade_report()
+            except Exception:
+                pass
+        # At most one history request per pass. Missing legacy reports get a
+        # cooldown rather than repeatedly slowing the broker with old requests.
+        candidates = [leg for leg in reserved if leg.get("order_id") and not leg.get("_terminal_proof") and not leg.get("_operator_resolution_pending")
+                      and not any(order["id"] == leg["order_id"] or order["tag"] == leg.get("_tag") for order in orders)
+                      and time.monotonic() - self._history_checked.get((account, leg["_tag"]), -float("inf")) >= 60]
+        if candidates:
+            # Most recently recorded exits first; older expired-contract records
+            # must not delay recovery of yesterday's actively traded contracts.
+            leg = min(enumerate(candidates), key=lambda pair: (
+                self._history_checked.get((account, pair[1]["_tag"]), -float("inf")), -pair[0]))[1]
+            self._history_checked[(account, leg["_tag"])] = time.monotonic()
+            try:
+                histories[leg["_tag"]] = read_exit_history(client, leg)
+            except ValueError as exc:
+                histories[leg["_tag"]] = exc
+        if not self.lock.acquire(blocking=False):
+            return
+        try:
+            self.check_session(client)
+            with self.db() as db:
+                current = [json.loads(body) for (body,) in db.execute("SELECT body FROM batches WHERE account=?", (account,))]
+            snapshot_tags = {leg["_tag"] for leg in reserved}
+            for batch in current:
+                if batch["state"] in {"SUBMITTING", "WAITING_BUY_FILLS"}:
+                    continue
+                before = json.dumps(batch)
+                for leg in batch["legs"]:
+                    if not leg.get("_reserved") or leg["_tag"] not in snapshot_tags:
+                        continue
+                    try:
+                        units = position_units(client, leg, positions)
+                        if self.release_operator_confirmed_exit(account, client, leg, orders, units):
+                            continue
+                        reason = self.reconcile_exit(leg, orders, units, histories.get(leg["_tag"]), trades)
+                    except ValueError as exc:
+                        reason = str(exc)
+                    if reason:
+                        leg["_reconciliation_error"] = reason
+                        leg["message"] = reason
+                if json.dumps(batch) != before:
+                    self.save(account, batch)
+        finally:
+            self.lock.release()
 
     def submit(self, request: BatchRequest, client):
         account = ManagedBroker(client).account
@@ -356,7 +563,7 @@ class BatchManager:
                         raise ValueError("This request ID was already used for a different batch. Create a new reviewed batch.")
                     return self.public(json.loads(previous[1]))
                 ordered_legs = sorted(payload["legs"], key=lambda leg: leg["transaction_type"] != "BUY") if request.mode == "basket" else payload["legs"]
-                batch = {**payload, "state": "SUBMITTING", "message": "Checking all legs before submission.",
+                batch = {**payload, "created_at": datetime.now(ZoneInfo("Asia/Kolkata")).isoformat(), "state": "SUBMITTING", "message": "Checking all legs before submission.",
                          "legs": [{**leg, "status": "PENDING", "_tag": "batch" + hashlib.sha256(f"{account}:{payload['request_id']}:{index}".encode()).hexdigest()[:15]} for index, leg in enumerate(ordered_legs)]}
                 db.execute("INSERT INTO batches VALUES (?, ?, ?, ?)", (account, payload["request_id"], fingerprint, json.dumps(batch)))
             mixed_basket = request.mode == "basket" and {leg["transaction_type"] for leg in batch["legs"]} == {"BUY", "SELL"}
@@ -414,6 +621,8 @@ class BatchManager:
                         leg["status"] = "UNKNOWN"
                         leg["message"] = "Awaiting broker acknowledgement; do not resend."
                         leg["_reserved"] = request.mode == "exit"
+                        leg["_submitted_at"] = datetime.now(ZoneInfo("Asia/Kolkata")).isoformat()
+                        leg["_validity"] = "DAY"
                         self.save(account, batch)
                         attempted = True
                         result = client.place_order(**{key: leg[key] for key in (
@@ -432,6 +641,8 @@ class BatchManager:
                     batch["state"] = "UNKNOWN" if attempted else "PARTIAL" if index else "BLOCKED"
                     batch["message"] = "Remaining legs were not sent. Check Order Book before any new submission."
                     self.save(account, batch)
+                    from backend.kotak_mail import notify
+                    notify("Batch stopped", str(leg["trading_symbol"]) + ": " + leg["message"] + "\n" + batch["message"])
                     return self.public(batch)
         with self.lock:
             batch["state"] = "ACKNOWLEDGED"
@@ -450,6 +661,22 @@ def get_batch_manager():
         if _manager is None:
             _manager = BatchManager(BATCH_DB_PATH)
         return _manager
+
+
+async def reconcile_batch_exits():
+    """Capture final confirmations even after the batch review popup is closed."""
+    while True:
+        await asyncio.sleep(10)
+        client = get_session_manager().get_client()
+        if client is None or not BATCH_DB_PATH.exists():
+            continue
+        try:
+            await asyncio.to_thread(get_batch_manager().reconcile_account, client)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            # Failed reports cannot release a lock; the next pass rechecks.
+            continue
 
 
 @contextmanager
@@ -471,5 +698,5 @@ def batch_order_guard(client, *, symbol=None):
             _manager.check_session(client)
             orders = read_orders(client)
             for leg in reserved:
-                _manager.check_reservations(account, leg, orders, position_units(client, leg))
+                _manager.check_reservations(account, leg, orders, position_units(client, leg), client)
         yield

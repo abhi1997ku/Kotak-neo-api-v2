@@ -1,4 +1,4 @@
-// The paper workspace already serves these routes and owns the daily worker.
+// Read-only archive served by the paper workspace.
 const BASE = "http://localhost:8003/api/screener/paper";
 
 export type StockIdea = {
@@ -49,8 +49,8 @@ export type SwingResearch = { status: string; message?: string; universe_source?
   protocol?: { limitations: string[] }; strategies: Record<string, { config: SwingConfig;
   out_of_sample: ResearchMetric; recommendation: string; cost_stress: ResearchMetric }> };
 
-async function request<T>(path = "", method = "GET"): Promise<T> {
-  const response = await fetch(`${BASE}${path}`, { method });
+async function request<T>(path = ""): Promise<T> {
+  const response = await fetch(`${BASE}${path}`);
   if (!response.ok) {
     const body = await response.json().catch(() => ({}));
     throw new Error(body.detail || `Paper portfolio request failed (${response.status})`);
@@ -60,16 +60,8 @@ async function request<T>(path = "", method = "GET"): Promise<T> {
 
 export const stockPaper = {
   portfolio: () => request<StockPortfolio>(),
-  scan: () => request<{ running: boolean }>("/scan", "POST"),
   scans: () => request<{ id: number; created_at: string }[]>("/scans"),
   history: (id: number) => request<StockScan>(`/scans/${id}`),
   exportUrl: `${BASE}/export`,
   research: () => request<SwingResearch>("/research"),
-  config: () => request<SwingConfig>("/config"),
-  saveConfig: async (config: SwingConfig) => {
-    const response = await fetch(`${BASE}/config`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(config) });
-    const body = await response.json();
-    if (!response.ok) throw new Error(body.detail || "Could not save settings");
-    return body as SwingConfig;
-  },
 };

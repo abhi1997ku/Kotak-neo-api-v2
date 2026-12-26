@@ -56,8 +56,33 @@ Account-scoped request IDs, payloads and submission intent are stored in
 `backend/data/batch_orders.sqlite3` before crossing the broker boundary. Do not delete
 this database to clear an uncertain trade. Exit reservations prevent another batch,
 manual order or managed entry/attachment from acting on an unresolved exit. They
-clear only when the matching broker order's terminal result agrees with the fresh
-position. An unknown order without matching broker evidence remains blocked.
+clear only with verified broker evidence. A live background task checks reserved
+exits every 10 seconds and saves their terminal confirmation, even after the review
+popup closes. Broker reads run outside the shared order lock. Missing orders with
+known IDs are checked using order history (one background history request per pass,
+with a 60-second retry interval for an unavailable history).
+
+The order ID, contract, product, segment, side, quantity and final filled quantity
+must match. Same-day exits still require the expected position, or a complete
+matching trade-book net including that exit's fills when subsequent trades changed
+the position. Verified final orders from an earlier session can release their old
+lock without requiring today's new position to equal yesterday's ending balance.
+Confirmed results and release timestamps are persisted across restarts. Status
+checks also reconcile acknowledged exits; no order is resent. Errors now include
+the contract, blocking order ID and the missing confirmation.
+
+Empty order books, a flat position, a date change, and network failures are not
+proof of completion. Legacy exits whose final history is unavailable remain
+blocked; their records are not deleted or automatically treated as filled.
+
+For a legacy exit whose history cannot be retrieved, a specific operator
+confirmation can be recorded after the user checks its final status in Kotak Neo.
+The confirmation is scoped to the account, batch, order ID, contract and quantity.
+It remains pending until an authenticated check finds a flat position, no matching
+pending broker order, no active managed trade and no conflicting batch. The local
+guard is then released with an operator audit; the original order status is kept
+and no fill is inferred. A saved pending confirmation survives a stopped server
+and is checked on the next login or order guard. It is never a global reset.
 
 Restart only the live workspace to load backend changes, when no pending orders or
 positions require local monitoring; paper workspace need not be restarted.

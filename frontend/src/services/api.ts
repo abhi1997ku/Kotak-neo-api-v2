@@ -273,8 +273,6 @@ class KotakNeoAPI {
   }
 
   async getPaperAgentStatus(): Promise<any> { return this.request(`/paper-trading/status`, { method: "GET" }); }
-  async startPaperAgent(): Promise<any> { return this.request(`/paper-trading/start`, { method: "POST" }); }
-  async stopPaperAgent(): Promise<any> { return this.request(`/paper-trading/stop`, { method: "POST" }); }
   async getPaperReport(): Promise<any> { return this.request(`/paper-trading/report`, { method: "GET" }); }
   async getPaperDayAudit(): Promise<any> { return this.request(`/paper-trading/day-audit`, { method: "GET" }); }
   getPaperReportCsvUrl(): string { return `${API_BASE_URL}/paper-trading/report.csv`; }

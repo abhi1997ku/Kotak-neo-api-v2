@@ -1,7 +1,7 @@
-from fastapi import APIRouter, HTTPException
-from backend.intraday_stock_store import dashboard, evaluate
+from fastapi import APIRouter
+from backend.intraday_stock_store import dashboard
 
-router = APIRouter(prefix="/paper/intraday-stocks", tags=["Intraday stock paper research"])
+router = APIRouter(prefix="/paper/intraday-stocks", tags=["Archived intraday stock paper history"])
 
 
 @router.get("")
@@ -9,9 +9,6 @@ def read():
     return dashboard()
 
 
-@router.post("/scan")
+@router.post("/scan", status_code=410)
 def scan():
-    try:
-        return evaluate()
-    except (ValueError, KeyError, TypeError, OSError) as exc:
-        raise HTTPException(422, "Cached data invalid, incomplete or stale; scan blocked") from None
+    return {"state": "STRATEGY_REMOVED", "detail": "Intraday paper strategy removed; archived history remains available."}

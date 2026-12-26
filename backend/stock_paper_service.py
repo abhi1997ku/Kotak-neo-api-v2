@@ -1,18 +1,14 @@
-"""Daily stock paper research worker; no broker session dependency."""
-import asyncio
-import logging
+"""Read-only stock paper archive and standalone research data helpers."""
 import math
-import threading
 from datetime import datetime, timedelta
 
 import pandas as pd
 
-from backend.watchlist_catalog import get_index_constituents, constituents_source
 from screener.data_fetcher import yf
-from screener.stock_paper import IST, PaperStore
+from zoneinfo import ZoneInfo
+IST = ZoneInfo("Asia/Kolkata")
 from screener.swing_store import SwingStore
 
-logger = logging.getLogger(__name__)
 
 
 def completed_bars(frame, now):
@@ -67,57 +63,14 @@ def download(symbols, now, history_days=730):
 
 
 class StockPaperService:
+    """Archived account access; no scanner, thread or scheduler exists."""
+
     def __init__(self):
         self.store = SwingStore()
-        self.lock = threading.Lock()
-        self.running = False
-        self.error = None
-        self.last_attempt = None
 
     def status(self):
-        return dict(self.store.summary(self.store.read()), running=self.running,
-                    error=self.error, last_attempt=self.last_attempt)
-
-    def start(self):
-        if not self.lock.acquire(blocking=False):
-            return {"running": True}
-        self.running, self.error = True, None
-        self.last_attempt = datetime.now(IST).isoformat()
-        threading.Thread(target=self._run, name="stock-paper-scan", daemon=True).start()
-        return {"running": True}
-
-    def _run(self):
-        try:
-            now = datetime.now(IST)
-            from screener.swing_data import refresh
-            account = self.store.read()
-            symbols = set()
-            symbols.update(t["symbol"] for t in account["trades"] if t["status"] == "OPEN")
-            symbols.update(o["symbol"] for o in account["orders"] if o["status"] == "QUEUED")
-            data = refresh(now, symbols)
-            self.store.scan(data["frames"], data["members"], now, data["universe_source"])
-        except Exception as exc:
-            logger.exception("Stock paper scan failed")
-            self.error = str(exc)
-        finally:
-            self.running = False
-            self.lock.release()
-
-    async def daily_loop(self):
-        # First manual scan enables this local worker; no external automation.
-        while True:
-            try:
-                now = datetime.now(IST)
-                account = await asyncio.to_thread(self.store.read)
-                due = now.weekday() < 5 and (now.hour, now.minute) >= (16, 10)
-                attempt = datetime.fromisoformat(self.last_attempt) if self.last_attempt else None
-                attempted_today = attempt and attempt.date() == now.date() and (attempt.hour, attempt.minute) >= (16, 10)
-                scanned_today = account["latest_scan"] and account["latest_scan"]["bar_date"] == now.date().isoformat()
-                if account["enabled"] and due and not attempted_today and not scanned_today:
-                    self.start()
-            except Exception:
-                logger.exception("Stock paper daily worker failed")
-            await asyncio.sleep(60)
+        return dict(self.store.summary(self.store.read()), running=False,
+                    strategy=None, error=None, last_attempt=None)
 
 
 service = StockPaperService()

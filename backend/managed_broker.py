@@ -8,6 +8,7 @@ from decimal import Decimal
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
+from backend import kotak_mail
 import websockets
 
 from backend.kotak_client import _first_value, _records, _nse_fo_row_expiry, _expiry_date
@@ -144,7 +145,7 @@ class ManagedBroker:
 
     def place(self, trade, leg, quantity, client_id):
         self.check_session()
-        result = self.client.client.place_order(
+        result = kotak_mail.broker_action(self.client.client.place_order, "Managed order",
             exchange_segment=trade["exchange_segment"], product=trade["product"],
             order_type=trade["entry_type"] if leg == "entry" else "L",
             transaction_type="B" if leg == "entry" else "S", quantity=str(quantity),

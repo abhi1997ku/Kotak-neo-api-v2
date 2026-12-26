@@ -2,8 +2,7 @@
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import JSONResponse
 from backend.stock_paper_service import service
-from screener.swing_store import load_config, save_config, research_summary
-from dataclasses import asdict
+from screener.swing_store import research_summary
 
 router = APIRouter(prefix="/screener", tags=["stock-paper"])
 
@@ -11,26 +10,17 @@ router = APIRouter(prefix="/screener", tags=["stock-paper"])
 def portfolio():
     return service.status()
 
-@router.post("/paper/scan", status_code=202)
+@router.post("/paper/scan")
 def scan():
-    return service.start()
+    raise HTTPException(410, "Paper strategies removed. Saved history remains available.")
 
 @router.get("/paper/config")
 def config():
-    return asdict(load_config())
+    return {"strategy": None, "fills_enabled": False, "status": "NO_STRATEGY"}
 
 @router.post("/paper/config")
 def update_config(values: dict):
-    if not service.lock.acquire(blocking=False):
-        raise HTTPException(status_code=409, detail="Wait for the current scan to finish")
-    try:
-        if any(o["status"] == "QUEUED" for o in service.store.read()["orders"]):
-            raise HTTPException(status_code=409, detail="Queued signals must resolve before changing configuration")
-        return save_config(values)
-    except (TypeError, ValueError) as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-    finally:
-        service.lock.release()
+    raise HTTPException(410, "Paper strategies removed. Configuration changes are disabled.")
 
 @router.get("/paper/research")
 def research():
@@ -58,4 +48,4 @@ def export():
 @router.get("/latest", status_code=410)
 @router.post("/import-feed", status_code=410)
 def retired():
-    return {"detail": "Legacy stock research is retired. Use /api/screener/paper for the broker-free paper portfolio."}
+    return {"detail": "Paper strategies removed. Use /api/screener/paper for read-only archived history."}

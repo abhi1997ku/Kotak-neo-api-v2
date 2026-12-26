@@ -50,9 +50,13 @@ class LiveManager:
 
     def save(self, row, **changes):
         with self.lock, self.db:
+            old_state = (row.get("state"), row.get("note"))
             row.update(changes)
             row["updated_at"] = time.time()
             self.db.execute("INSERT OR REPLACE INTO managed_live VALUES (?, ?)", (row["request_id"], json.dumps(row, allow_nan=False)))
+        if row["state"] in {"ATTENTION", "RECOVERY", "ENTRY_UNKNOWN", "EXIT_UNKNOWN"} and old_state != (row["state"], row.get("note")):
+            from backend.kotak_mail import notify
+            notify("Managed trade " + row["state"], f"{row.get('symbol')}: {row.get('note')}")
         return row
 
     def active(self, account):

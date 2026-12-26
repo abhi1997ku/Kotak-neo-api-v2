@@ -121,28 +121,3 @@ def test_sql_transaction_rolls_back_all_recovery_records(tmp_path):
     assert journal.restore('NIFTY') == original_state
 
 
-def test_service_automatically_fetches_and_applies_without_blocking(monkeypatch):
-    import asyncio
-    from backend.live_swing_service import LiveSwingService
-    async def scenario():
-        service = LiveSwingService()
-        class Engine:
-            reconciliation_required = True
-            active = {'id': 'example'}
-            recovery_message = ''
-            def reconcile(self, data, now):
-                assert data == 'history'
-                self.reconciliation_required = False
-        engine = Engine()
-        service.engines = {'NIFTY': engine}
-        async def fetch(symbol):
-            assert symbol == 'NIFTY'
-            return 'history'
-        monkeypatch.setattr(service, 'fetch_recovery', fetch)
-        now = pd.Timestamp('2026-10-09 06:00', tz='UTC')
-        service.service_recovery(now)
-        await asyncio.sleep(0)
-        service.service_recovery(now)
-        assert not engine.reconciliation_required
-        assert not service.recovery_jobs
-    asyncio.run(scenario())

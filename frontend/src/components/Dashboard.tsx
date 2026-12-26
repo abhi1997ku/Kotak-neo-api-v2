@@ -1,3 +1,4 @@
+import { VpSniperLive } from "./VpSniperLive";
 import { PaperWorkspaceLink } from "./PaperWorkspaceLink";
 import { ManagedTradesPanel } from "./ManagedTradesPanel";
 import { OrderAcknowledgementStatus } from "./OrderAcknowledgementStatus";
@@ -19,6 +20,7 @@ import { apiClient, type Holding, type Position, type WatchlistItem } from "../s
 type OrderInstrument = SearchInstrument | WatchlistItem | Position | Holding;
 
 export function Dashboard() {
+  const [workspaceTab, setWorkspaceTab] = useState<"Trading" | "VP Sniper">("Trading");
   const { logout, sessionHealth } = useAuth();
   const queryClient = useQueryClient();
   const [selectedSymbol, setSelectedSymbol] = useState<any | null>({ symbol: "NIFTY 50", name: "Nifty 50", option_chain_symbol: "NIFTY" });
@@ -137,7 +139,7 @@ export function Dashboard() {
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100">
       <div className="flex min-h-screen flex-col items-stretch lg:flex-row">
-        <aside className="w-full shrink-0 border-b border-slate-800 bg-slate-900/80 p-4 lg:w-80 lg:border-b-0 lg:border-r" aria-label="Search and portfolio">
+        <aside hidden={workspaceTab !== "Trading"} className="w-full shrink-0 border-b border-slate-800 bg-slate-900/80 p-4 lg:w-80 lg:border-b-0 lg:border-r" aria-label="Search and portfolio">
           <h2 className="mb-3 text-sm font-semibold text-slate-300">Search instruments</h2>
           <SearchSuggestions onSelectSymbol={handleSelectSymbol} onOrderRequest={handleOrderRequest} onBasketRequest={instrument => handleOrderRequest(instrument, "BUY", { basketOnly: true })} />
           <button
@@ -162,36 +164,48 @@ export function Dashboard() {
           <div className="space-y-4">
             <header className="flex items-center justify-between"><div><h1 className="text-xl font-bold">Live trading</h1><p className="text-xs text-slate-400">Real orders · Kotak Neo</p></div><div className="flex gap-4 text-sm"><PaperWorkspaceLink /><button onClick={handleRefresh}>Refresh</button><button onClick={logout}>Logout</button></div></header>
             
-            <WatchlistPanel
-              view="indices"
-              onSelectStock={handleWatchlistStockClick}
-              onOrderRequest={handleOrderRequest}
-              onSelectIndex={handleWatchlistIndexClick}
-              onPreviewIndex={previewIndex}
-              selectedSymbol={selectedSymbol?.symbol}
-            />
+            <nav aria-label="Live terminal views" className="flex gap-2">
+              {(["Trading", "VP Sniper"] as const).map(tab => (
+                <button key={tab} type="button" aria-pressed={workspaceTab === tab}
+                  className={`rounded px-3 py-1 text-sm font-medium focus-visible:outline focus-visible:outline-sky-300 ${workspaceTab === tab ? "bg-blue-600 text-white" : "bg-slate-800 text-slate-200 hover:bg-slate-700"}`}
+                  onClick={() => setWorkspaceTab(tab)}>
+                  {tab}
+                </button>
+              ))}
+            </nav>
+            {workspaceTab === "VP Sniper" && <VpSniperLive />}
+            <div hidden={workspaceTab !== "Trading"} className="space-y-4">
+              <WatchlistPanel
+                view="indices"
+                onSelectStock={handleWatchlistStockClick}
+                onOrderRequest={handleOrderRequest}
+                onSelectIndex={handleWatchlistIndexClick}
+                onPreviewIndex={previewIndex}
+                selectedSymbol={selectedSymbol?.symbol}
+              />
 
-            <OrderAcknowledgementStatus />
-            <section aria-label="Basket orders" className="rounded-xl border border-sky-900 bg-slate-900 p-4">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <h3 className="text-sm font-semibold">Basket orders · {basket.length}/20 legs</h3>
-                <button type="button" disabled={!basket.length} onClick={() => setBatchReview({ mode: "basket", legs: [...basket] })} className="rounded bg-sky-700 px-3 py-2 text-sm disabled:opacity-40">Review basket ({basket.length})</button>
-              </div>
-              <p className="mt-2 text-xs text-slate-400">Use “+ Basket” beside a search result, or “Add to basket” in an Option Chain ticket. Review all legs before sending real orders.</p>
-              {basket.map((leg, index) => <div key={index} className="mt-2 flex items-center justify-between gap-2 text-xs">
-                <span>{index + 1}. {leg.transaction_type} {leg.quantity} · {leg.trading_symbol} · {leg.product} · {leg.order_type === "MKT" ? "Market" : `Limit ${leg.price}`}</span>
-                <button type="button" aria-label={`Remove basket leg ${index + 1}`} onClick={() => setBasket(current => current.filter((_, i) => i !== index))} className="text-red-300">Remove</button>
-              </div>)}
-              <p className="mt-2 text-[10px] text-slate-500">Drafts stay in this tab until submitted or the page is refreshed. Adding a leg does not place an order.</p>
-            </section>
-            <ManagedTradesPanel />
-            {batchError && <p role="alert" className="rounded bg-red-950 p-3 text-sm text-red-200">{batchError}</p>}
-            <PositionsPanel onExitPosition={handleExitPosition} onExitPositions={reviewExits} />
-            <OrdersPanel />
+              <OrderAcknowledgementStatus />
+              <section aria-label="Basket orders" className="rounded-xl border border-sky-900 bg-slate-900 p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="text-sm font-semibold">Basket orders · {basket.length}/20 legs</h3>
+                  <button type="button" disabled={!basket.length} onClick={() => setBatchReview({ mode: "basket", legs: [...basket] })} className="rounded bg-sky-700 px-3 py-2 text-sm disabled:opacity-40">Review basket ({basket.length})</button>
+                </div>
+                <p className="mt-2 text-xs text-slate-400">Use “+ Basket” beside a search result, or “Add to basket” in an Option Chain ticket. Review all legs before sending real orders.</p>
+                {basket.map((leg, index) => <div key={index} className="mt-2 flex items-center justify-between gap-2 text-xs">
+                  <span>{index + 1}. {leg.transaction_type} {leg.quantity} · {leg.trading_symbol} · {leg.product} · {leg.order_type === "MKT" ? "Market" : `Limit ${leg.price}`}</span>
+                  <button type="button" aria-label={`Remove basket leg ${index + 1}`} onClick={() => setBasket(current => current.filter((_, i) => i !== index))} className="text-red-300">Remove</button>
+                </div>)}
+                <p className="mt-2 text-[10px] text-slate-500">Drafts stay in this tab until submitted or the page is refreshed. Adding a leg does not place an order.</p>
+              </section>
+              <ManagedTradesPanel />
+              {batchError && <p role="alert" className="rounded bg-red-950 p-3 text-sm text-red-200">{batchError}</p>}
+              <PositionsPanel onExitPosition={handleExitPosition} onExitPositions={reviewExits} />
+              <OrdersPanel />
 
-            {selectedSymbol?.option_chain_symbol && (
-              <OptionChainPanel key={selectedSymbol.option_chain_symbol} symbol={selectedSymbol.option_chain_symbol} displayName={selectedSymbol.name} onAddToBasket={addToBasket} />
-            )}
+              {selectedSymbol?.option_chain_symbol && (
+                <OptionChainPanel key={selectedSymbol.option_chain_symbol} symbol={selectedSymbol.option_chain_symbol} displayName={selectedSymbol.name} onAddToBasket={addToBasket} />
+              )}
+            </div>
 
 
           </div>

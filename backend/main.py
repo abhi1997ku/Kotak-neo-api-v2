@@ -17,7 +17,6 @@ from backend.session_manager import get_session_manager
 
 app = FastAPI(title="Kotak Neo Personal Trading Terminal", version="0.1.0")
 session_keepalive_task: asyncio.Task | None = None
-stock_paper_task: asyncio.Task | None = None
 
 app.add_middleware(
     CORSMiddleware,
@@ -46,25 +45,17 @@ app.include_router(indstocks_router, prefix="/api")
 
 @app.on_event("startup")
 async def start_session_keepalive():
-    global session_keepalive_task, stock_paper_task
+    global session_keepalive_task
     session_keepalive_task = asyncio.create_task(get_session_manager().keepalive_loop())
-    from backend.stock_paper_service import service as stock_paper_service
-    stock_paper_task = asyncio.create_task(stock_paper_service.daily_loop())
 
 
 @app.on_event("shutdown")
 async def stop_background_services():
-    global session_keepalive_task, stock_paper_task
-    if stock_paper_task:
-        stock_paper_task.cancel()
-        await asyncio.gather(stock_paper_task, return_exceptions=True)
-        stock_paper_task = None
+    global session_keepalive_task
     if session_keepalive_task:
         session_keepalive_task.cancel()
         await asyncio.gather(session_keepalive_task, return_exceptions=True)
         session_keepalive_task = None
-    from backend.live_swing_service import service
-    await service.stop()
 
 
 @app.get("/health")
